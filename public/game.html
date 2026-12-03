@@ -1,0 +1,525 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta
+      name="viewport"
+      content="width=device-width, maximum-scale=1, minimum-scale=1, user-scalable=no"
+    >
+    <title>Junction Duty</title>
+    <link rel="modulepreload" href="game.js">
+    <style>
+    * {
+      box-sizing: border-box;
+      min-width: 0;
+    }
+    html,
+    body {
+      margin: 0;
+      height: 100%;
+      background: #9cc97a;
+    }
+    body {
+      font:
+        16px / 1.5 Helvetica,
+        'Helvetica Neue',
+        Arial,
+        sans-serif;
+      color: #17202b;
+      overflow: hidden;
+      -webkit-user-select: none;
+      user-select: none;
+      touch-action: manipulation;
+    }
+    button {
+      font: inherit;
+      cursor: pointer;
+      border: 0;
+    }
+    button:focus-visible {
+      outline: 3px solid #4d96ff;
+      outline-offset: 2px;
+    }
+    .game {
+      position: fixed;
+      inset: 0;
+      overflow: hidden;
+    }
+    canvas {
+      position: absolute;
+      inset: 0;
+      display: block;
+      cursor: crosshair;
+    }
+    .hud {
+      position: absolute;
+      inset: 0 0 auto;
+      padding: 12px 12px 0;
+      display: grid;
+      gap: 8px;
+      pointer-events: none;
+      transition: opacity 0.3s;
+      max-width: 560px;
+      margin: 0 auto;
+    }
+    .hud.dim {
+      opacity: 0;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+      align-items: stretch;
+    }
+    .pill {
+      background: rgba(255, 255, 255, 0.95);
+      border-radius: 16px;
+      padding: 6px 12px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+    .lb {
+      font-size: 11px;
+      color: #5b6573;
+      line-height: 1.2;
+    }
+    #score {
+      font-size: 24px;
+      line-height: 1.1;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+    }
+    .tm {
+      flex: 1;
+    }
+    .track {
+      height: 8px;
+      background: #e3e6ea;
+      border-radius: 4px;
+      overflow: hidden;
+      margin-top: 5px;
+    }
+    #tbar {
+      display: block;
+      height: 100%;
+      width: 100%;
+      background: #2ec4b6;
+      border-radius: 4px;
+    }
+    .tm.low #tbar {
+      background: #e63946;
+    }
+    .cb {
+      font-weight: 800;
+      font-size: 18px;
+      align-items: center;
+      min-width: 66px;
+      transition: background 0.2s;
+    }
+    .cb.hot {
+      background: #ffcf3f;
+    }
+    .mute {
+      pointer-events: auto;
+      width: 44px;
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.95);
+      color: #17202b;
+      display: grid;
+      place-items: center;
+    }
+    .rule {
+      justify-self: start;
+      background: #17202b;
+      color: #fff;
+      font-size: 13px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-weight: 700;
+    }
+    .toast {
+      position: absolute;
+      left: 50%;
+      top: 128px;
+      transform: translate(-50%, -8px);
+      background: #17202b;
+      color: #fff;
+      font-weight: 700;
+      font-size: 14px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      opacity: 0;
+      transition: 0.25s;
+      pointer-events: none;
+      white-space: nowrap;
+    }
+    .toast.show {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
+    .toast.bad {
+      background: #e63946;
+    }
+    .toast.ok {
+      background: #1f9d55;
+    }
+    .corr {
+      position: absolute;
+      left: 50%;
+      bottom: 22px;
+      transform: translate(-50%, 180%);
+      background: #e63946;
+      color: #fff;
+      font-weight: 800;
+      font-size: 17px;
+      padding: 0 22px;
+      height: 56px;
+      border-radius: 999px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      transition: transform 0.25s;
+      white-space: nowrap;
+    }
+    .corr.show {
+      transform: translate(-50%, 0);
+      animation: pulse 0.9s infinite;
+    }
+    @keyframes pulse {
+      50% {
+        box-shadow: 0 0 0 10px rgba(230, 57, 70, 0.28);
+      }
+    }
+    .flash {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+    .flash.on {
+      animation: fl 0.4s;
+    }
+    @keyframes fl {
+      0% {
+        box-shadow: inset 0 0 0 12px rgba(230, 57, 70, 0.85);
+      }
+      100% {
+        box-shadow: inset 0 0 0 0 rgba(230, 57, 70, 0);
+      }
+    }
+    .screen {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      background: rgba(12, 17, 24, 0.42);
+      transition: opacity 0.3s;
+    }
+    .screen.hide {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .card {
+      background: #fff;
+      border-radius: 24px;
+      padding: 22px;
+      width: min(400px, 100%);
+      max-height: 100%;
+      overflow: auto;
+    }
+    .card h1 {
+      font-size: 34px;
+      line-height: 1.05;
+      margin: 2px 0 8px;
+      font-weight: 800;
+      letter-spacing: -0.5px;
+    }
+    .card h2 {
+      font-size: 22px;
+      line-height: 1.1;
+      margin: 2px 0 8px;
+      font-weight: 800;
+    }
+    .meta {
+      font-size: 13px;
+      color: #5b6573;
+      margin: 0;
+    }
+    .card p {
+      margin: 0 0 4px;
+      font-size: 15px;
+    }
+    .today {
+      background: #ffe08a;
+      border-radius: 14px;
+      padding: 10px 12px;
+      margin: 12px 0;
+    }
+    .today small {
+      font-size: 12px;
+      color: #6b5512;
+    }
+    .today b {
+      display: block;
+      font-size: 16px;
+    }
+    .today span {
+      font-size: 13px;
+      color: #5a4a12;
+    }
+    .legend {
+      list-style: none;
+      padding: 0;
+      margin: 0 0 12px;
+      display: grid;
+      gap: 7px;
+      font-size: 13.5px;
+      line-height: 1.35;
+    }
+    .legend li {
+      display: grid;
+      grid-template-columns: 24px 1fr;
+      gap: 10px;
+      align-items: center;
+    }
+    .sw {
+      width: 24px;
+      height: 24px;
+      border-radius: 7px;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 16px;
+    }
+    .pts {
+      font-size: 12.5px;
+      color: #5b6573;
+      margin: 0 0 14px;
+    }
+    .go {
+      width: 100%;
+      height: 54px;
+      border-radius: 16px;
+      background: #17202b;
+      color: #fff;
+      font-weight: 800;
+      font-size: 17px;
+    }
+    .sec {
+      width: 100%;
+      height: 46px;
+      border-radius: 14px;
+      background: #eef1f4;
+      color: #17202b;
+      font-weight: 700;
+      margin-top: 8px;
+    }
+    .note {
+      font-size: 12.5px;
+      color: #5b6573;
+      text-align: center;
+      margin: 10px 0 0;
+    }
+    .big {
+      font-size: 56px;
+      font-weight: 800;
+      line-height: 1;
+      letter-spacing: -1px;
+      margin: 8px 0 4px;
+      font-variant-numeric: tabular-nums;
+    }
+    .tag {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 700;
+      background: #e7f6ee;
+      color: #17693d;
+      border-radius: 999px;
+      padding: 3px 10px;
+    }
+    .tag.pr {
+      background: #eef1f4;
+      color: #5b6573;
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin: 14px 0;
+    }
+    .stat {
+      background: #f2f4f6;
+      border-radius: 12px;
+      padding: 8px 10px;
+    }
+    .stat b {
+      display: block;
+      font-size: 20px;
+      font-variant-numeric: tabular-nums;
+    }
+    .stat span {
+      font-size: 12px;
+      color: #5b6573;
+    }
+    .board {
+      list-style: none;
+      margin: 0 0 12px;
+      padding: 0;
+      font-size: 14px;
+    }
+    .board li {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 0;
+      border-bottom: 1px solid #eef1f4;
+    }
+    .board li.me {
+      font-weight: 800;
+    }
+    .board b {
+      font-variant-numeric: tabular-nums;
+    }
+    .board .name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .corr.show,
+      .flash.on {
+        animation: none;
+      }
+      .hud,
+      .toast,
+      .corr,
+      .screen,
+      .cb {
+        transition: none;
+      }
+    }
+    </style>
+  </head>
+  <body>
+    <main class="game" id="game">
+      <canvas id="cv" aria-label="Traffic junction seen from a drone"></canvas>
+      <div class="hud dim" id="hud">
+        <div class="row">
+          <div class="pill">
+            <span class="lb">Score</span><b id="score">0</b>
+          </div>
+          <div class="pill tm" id="tm">
+            <span class="lb" id="tlabel">Shift 1:15</span>
+            <div class="track"><i id="tbar"></i></div>
+          </div>
+          <div class="pill cb" id="combo">×1</div>
+          <button class="mute" id="mute" type="button" aria-label="Mute sound">
+            <svg
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M4 9v6h4l5 4V5L8 9H4z" />
+              <path id="wave" d="M16.5 8.5a5 5 0 0 1 0 7" />
+              <path id="slash" d="M17 9l5 6M22 9l-5 6" style="display:none" />
+            </svg>
+          </button>
+        </div>
+        <div class="rule" id="rulechip">Rule of the day</div>
+      </div>
+      <div class="toast" id="toast"></div>
+      <button class="corr" id="corr" type="button">
+        <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="2" y="2" width="20" height="20" rx="5" fill="#fff" />
+          <path d="M10 6h4v4h4v4h-4v4h-4v-4H6v-4h4z" fill="#e63946" />
+        </svg>
+        Green corridor
+      </button>
+      <div class="flash" id="flash"></div>
+
+      <section class="screen" id="startS">
+        <div class="card">
+          <p class="meta" id="dayline">Shift</p>
+          <h1>Junction Duty</h1>
+          <p>
+            You have 75 seconds on traffic duty. Tap the drivers who break a
+            rule to fine them.
+          </p>
+          <div class="today">
+            <small>Rule of the day</small><b id="ruleT">Rule</b
+            ><span id="ruleS"></span>
+          </div>
+          <ul class="legend">
+            <li>
+              <span class="sw" style="background:#ff4d4d"></span
+              ><span
+                ><b>Red light jump.</b>
+                Crosses after the light is red.</span
+              >
+            </li>
+            <li>
+              <span
+                class="sw"
+                style="background:repeating-linear-gradient(90deg,#4d96ff 0 5px,#fff 5px 7px)"
+              ></span><span><b>Speeding.</b> Look for motion lines.</span>
+            </li>
+            <li>
+              <span class="sw" style="background:#d9a07a"></span
+              ><span><b>No helmet.</b> A bare head on a bike.</span>
+            </li>
+            <li>
+              <span
+                class="sw"
+                style="background:repeating-linear-gradient(90deg,#fff 0 4px,#454a52 4px 8px)"
+              ></span><span
+                ><b>Blocking the zebra.</b>
+                Stops on the white stripes.</span
+              >
+            </li>
+            <li>
+              <span
+                class="sw"
+                style="background:#fff;border:2px solid #e63946;color:#e63946"
+                >+</span
+              ><span
+                ><b>Ambulance.</b>
+                It may cross on red. Never fine it. Press Green corridor to
+                clear its way.</span
+              >
+            </li>
+          </ul>
+          <p class="pts">
+            Correct fine +100, combos up to ×3. Wrong fine −50. Missed −25. Fine
+            only after the rule is broken.
+          </p>
+          <button class="go" id="go" type="button">Start shift</button>
+          <p class="note" id="startNote">Loading today's shift…</p>
+        </div>
+      </section>
+
+      <section class="screen hide" id="endS">
+        <div class="card">
+          <p class="meta" id="rDay">Shift report</p>
+          <h2>Shift report</h2>
+          <span class="tag" id="rTag">Daily score</span>
+          <div class="big" id="rScore">0</div>
+          <div class="stats" id="rStats"></div>
+          <p class="meta" id="rRank" style="margin:0 0 6px"></p>
+          <ol class="board" id="rBoard"></ol>
+          <p class="note" id="rStreak" style="margin:0 0 12px"></p>
+          <button class="go" id="again" type="button">Practice again</button>
+          <button class="sec" id="copy" type="button">Copy result</button>
+          <p class="note">A new rule and new traffic come at 00:00 UTC.</p>
+        </div>
+      </section>
+    </main>
+    <script src="game.js" type="module"></script>
+  </body>
+</html>

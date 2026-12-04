@@ -1,13 +1,22 @@
 /**
- * Junction Duty game engine: a voxel junction drawn on a 2D canvas with a
- * tilted perspective camera. It runs the traffic simulation, the rules, the
- * scoring and the drawing. The HUD and the menus live in game.ts.
+ * Junction Duty game engine, single-road view.
+ *
+ * One wide 3-lane road runs diagonally up the screen (traffic moves left to
+ * right). A large traffic light stands beside the zebra crossing in the
+ * middle. Bright buildings are behind the road, a flower lawn is in front.
+ * Everything is drawn as voxels on a 2D canvas with a tilted, turned camera.
+ * The HUD and the menus live in game.ts.
+ *
+ * Level 1 has no time limit. The level ends after LEVEL1.goal correct fines.
+ * Rules: riders without a helmet, red light jumps, people who drop litter.
+ *
+ * Scooter riders show real Snoovatars (from the Reddit API) when the server
+ * sends them. Without them, riders use our own look.
  */
-import {RULES, type Rule, SHIFT_SECONDS} from '../shared/day.ts'
 
-type Dir = 'S' | 'N' | 'E' | 'W'
 type Kind = 'car' | 'bike' | 'truck' | 'amb'
 type Vio = 'red' | 'speed' | 'helmet' | 'zebra' | 'truck' | 'school' | 'pillion'
+type Lane = 0 | 1 | 2
 type Pt = readonly [number, number]
 /** Screen box: min x, min y, max x, max y. */
 type BB = [number, number, number, number]
@@ -15,8 +24,7 @@ type Light = 'g' | 'a' | 'r'
 
 type Spec = {
   t: number
-  dir: Dir
-  lane: 0 | 1
+  lane: Lane
   kind: Kind
   vio: Vio | null
   col: string
@@ -27,12 +35,12 @@ type Spec = {
 
 type Veh = {
   id: number
-  d: Dir
-  lane: 0 | 1
+  lane: Lane
   kind: Kind
   vio: Vio | null
   hit: string | null
   fined: boolean
+  /** World x of the front of the vehicle. Traffic moves toward +x. */
   s: number
   v: number
   sp: number
@@ -43,20 +51,70 @@ type Veh = {
   t0: number
   bare: boolean
   pil: 0 | 1 | 2
-  lc: number
   ideal: number
   bb: BB | null
+  /** Snoovatar of the rider. Undefined until one is picked. */
+  av?: Avatar | null
 }
 
-type Ped = {x: number; y: number; vx: number; vy: number; dn: number; c: string}
-type Building = {
+/** A Snoovatar, ready to draw as a scooter rider. */
+type Avatar = {
+  /** Head and body of the avatar. The bottom fades out into the seat. */
+  spr: HTMLCanvasElement
+  /** Width / height of spr. */
+  ar: number
+  /**
+   * Helmet dome, as parts of the sprite width (x, rx) and height (y, ry):
+   * centre of the rim, half width, dome height.
+   */
+  helm: {x: number; y: number; rx: number; ry: number}
+}
+
+type Ped = {
+  id: number
+  x: number
+  y: number
+  vx: number
+  vy: number
+  /** Design from the pedestrian sheet. */
+  lk: Look
+  /** True for a walker with a dog on a leash. */
+  dog: boolean
+  /** True for people on the zebra. They are not tap targets. */
+  cross: boolean
+  /** 0 = clean walker, 1 = will drop litter, 2 = has dropped litter. */
+  lit: 0 | 1 | 2
+  /** The walker drops the litter when |x| is less than this. */
+  tx: number
+  hit: string | null
+  fined: boolean
+  /** Walk-cycle phase. */
+  ph: number
+  /** Clock time of the throw, for the throwing arm. -1 = no throw yet. */
+  thr: number
+  bb: BB | null
+}
+type Litter = {
+  pid: number
+  x: number
+  y: number
+  z: number
+  vx: number
+  vy: number
+  vz: number
+  t: number
+  c: string
+  landed: boolean
+  trail: [number, number, number][]
+}
+type Tower = {
   x0: number
   y0: number
   x1: number
   y1: number
   h: number
   c: string
-  lit: boolean[]
+  i: number
 }
 type Float = {
   x: number
@@ -67,7 +125,9 @@ type Float = {
   t: number
   big: boolean
 }
-type Stamp = {v: Veh; t: number; txt: string; c: string}
+/** Anything that can be tapped: a vehicle or a walker. */
+type Target = {bb: BB | null}
+type Stamp = {o: Target; t: number; txt: string; c: string}
 
 export type ShiftResult = {
   score: number
@@ -77,7 +137,48 @@ export type ShiftResult = {
   ambOk: number
   ambTotal: number
   bestCombo: number
+  /** Seconds that the player took to finish the level. */
+  secs: number
 }
+
+export type Level = {
+  num: number
+  goal: number
+  rules: string
+  /** Most people on the pavements at one time. Higher levels get more. */
+  walkers: number
+  /** Most people on the zebra at one time. */
+  crossers: number
+  /** Seconds between new walkers: min and max. */
+  walkGap: readonly [number, number]
+  /** Share of walkers who drop litter. */
+  litter: number
+}
+
+/** Level 1 is calm: few people. The next levels get more people and rules. */
+export const LEVEL1: Level = {
+  num: 1,
+  goal: 10,
+  rules: 'Helmets · Red lights · Litter',
+  walkers: 3,
+  crossers: 3,
+  walkGap: [2.6, 4.2],
+  litter: 0.4,
+}
+
+/**
+ * Where a Snoovatar sits on a scooter. Tune these after a playtest.
+ * crop: top part of the avatar that shows (head and body, no legs).
+ * seat, h: bottom and height of the drawn avatar (world units).
+ * helm: helmet dome, as parts of the drawn width/height. Used only when
+ * the image pixels cannot be read; else findHead() fits it to the head.
+ */
+const AV = {
+  crop: 0.72,
+  seat: 14,
+  h: 46,
+  helm: {x: 0.5, y: 0.27, rx: 0.3, ry: 0.18},
+} as const
 
 export type EngineHooks = {
   onToast?: (text: string, kind?: 'ok' | 'bad') => void
@@ -85,29 +186,212 @@ export type EngineHooks = {
   onEnd?: (result: ShiftResult) => void
 }
 
-const TILT = 0.8
+// Camera: tilted down and turned so the road runs up the screen.
+const TILT = 0.86
 const CA = Math.cos(TILT)
 const SA = Math.sin(TILT)
-const DD = 1150
-const STOP = -120
-const ZSTOP = -72
-const S0 = -620
-const SEND = 660
-const DIRS: readonly Dir[] = ['S', 'N', 'E', 'W']
+const YAW = -0.86
+const CY = Math.cos(YAW)
+const SY = Math.sin(YAW)
+const DD = 900
+
+// Road layout (world units). The road is y in [-64, 64].
+const LANES = [-40, 0, 40] as const
+const laneY = (l: Lane): number => LANES[l]
+const S0 = -760
+const SEND = 760
+/** Where a stopped vehicle's front waits, just before the stop line. */
+const STOP = -68
+/** Where a zebra-blocking vehicle's front stops (body covers the zebra). */
+const ZSTOP = -24
+/** Marks rule-breakers once they are on screen. */
+const VISIBLE = -380
+
+// Traffic light: pole on the far pavement, head turned toward the queue.
+const SX = -16
+const SY_ = -84
+const SANG = 1.05
+
 const CARC = [
-  '#e8505b',
-  '#f9c74f',
-  '#4d96ff',
-  '#2ec4b6',
-  '#f1efe6',
-  '#7b6cf6',
-  '#ff8c42',
-  '#35506b',
-  '#9bd36a',
+  '#2f6fe0',
+  '#e84a2e',
+  '#f6b93b',
+  '#27c26c',
+  '#8e5cf0',
+  '#17b8a6',
+  '#ff6f91',
 ]
-const PC = ['#e76f51', '#2a9d8f', '#264653', '#f4a261', '#6d597a', '#457b9d']
-const HELM = ['#ffd23f', '#ffffff', '#4d96ff']
-const SKIN = '#d9a07a'
+const PC = [
+  '#e8553f',
+  '#f2b134',
+  '#2f80ed',
+  '#7b5ce0',
+  '#3cb371',
+  '#ff8a4c',
+  '#e95f9b',
+  '#1fb5c9',
+]
+const JEANS = ['#34477a', '#2c3550', '#4a5a8c']
+/**
+ * One pedestrian design, from Sandeepan's pedestrian sheet. Chunky people
+ * with a big rounded-cube head, dot eyes, simple hair, and a jacket over a
+ * white T-shirt, a hoodie (hood down or up) or a plain sweater.
+ */
+type Look = {
+  top: 'jacket' | 'hoodie' | 'hood' | 'sweater'
+  /** Colour of the jacket, hoodie or sweater. */
+  c: string
+  pants: string
+  shoes: string
+  skin: string
+  /** Hair style. Null for a hood that is up. */
+  hair: 'short' | 'pony' | 'bun' | 'curly' | null
+  hc: string
+  /** Backpack colour, or null for no backpack. */
+  bag: string | null
+  /** This person walks a dog (on the pavement only). */
+  dog?: boolean
+}
+
+const TEE = '#f3f1ea'
+const SOLE = '#f4f4f0'
+/** Pedestrian head size. 1 = the first design. Bigger looks more like the sheet. */
+const HEAD = 1.22
+/** The 9 people on the sheet, in order. */
+const LOOKS: readonly Look[] = [
+  // Red jacket, white T-shirt, red backpack, short brown hair.
+  {
+    top: 'jacket',
+    c: '#d23a2f',
+    pants: '#3f6ea8',
+    shoes: '#c8403c',
+    skin: '#f2c6a0',
+    hair: 'short',
+    hc: '#6b3f22',
+    bag: '#a8483a',
+  },
+  // Red jacket, brown ponytail with a red tie, blue backpack, a dog.
+  {
+    top: 'jacket',
+    c: '#c9333a',
+    pants: '#3f6ea8',
+    shoes: '#c8403c',
+    skin: '#f2c6a0',
+    hair: 'pony',
+    hc: '#8a4f2a',
+    bag: '#5b6f8f',
+    dog: true,
+  },
+  // Green hoodie with the hood up, dark trousers.
+  {
+    top: 'hood',
+    c: '#45b337',
+    pants: '#2e333b',
+    shoes: '#3a3434',
+    skin: '#f0c09c',
+    hair: null,
+    hc: '#6b3f22',
+    bag: null,
+  },
+  // Blue jacket, white T-shirt, grey trousers, short brown hair.
+  {
+    top: 'jacket',
+    c: '#2f6aa8',
+    pants: '#7a8088',
+    shoes: '#c9ced6',
+    skin: '#f2c6a0',
+    hair: 'short',
+    hc: '#7a4a2a',
+    bag: null,
+  },
+  // Purple hoodie, auburn bun, dark backpack.
+  {
+    top: 'hoodie',
+    c: '#8e5ccf',
+    pants: '#4a78b0',
+    shoes: '#6a5a8a',
+    skin: '#c68a5e',
+    hair: 'bun',
+    hc: '#9a4a1e',
+    bag: '#3e3550',
+  },
+  // Yellow hoodie, short brown hair.
+  {
+    top: 'hoodie',
+    c: '#f2c230',
+    pants: '#4a78b0',
+    shoes: '#d0a640',
+    skin: '#f2c6a0',
+    hair: 'short',
+    hc: '#6b4528',
+    bag: null,
+  },
+  // Orange sweater, short dark hair, dark trousers.
+  {
+    top: 'sweater',
+    c: '#ff7a1a',
+    pants: '#2e3440',
+    shoes: '#5a3a30',
+    skin: '#a8714c',
+    hair: 'short',
+    hc: '#1f2430',
+    bag: null,
+  },
+  // Brown jacket, white T-shirt, jeans, short dark brown hair.
+  {
+    top: 'jacket',
+    c: '#8a5a44',
+    pants: '#4a78b0',
+    shoes: '#6b3f22',
+    skin: '#7a4a2e',
+    hair: 'short',
+    hc: '#2a1a12',
+    bag: null,
+  },
+  // Yellow jacket, white T-shirt, red backpack, curly black hair.
+  {
+    top: 'jacket',
+    c: '#f2c230',
+    pants: '#4a78b0',
+    shoes: '#8a3a30',
+    skin: '#6a4128',
+    hair: 'curly',
+    hc: '#1c1a1a',
+    bag: '#a8483a',
+  },
+]
+/** The person on the bench: yellow hoodie, seen from the back. */
+const SITTER: {x: number; y: number; lk: Look} = {
+  x: -110,
+  y: 98.5,
+  lk: LOOKS[5] as Look,
+}
+
+/** Shades a hex colour and returns hex (for parts that shade again). */
+function tone(hex: string, f: number): string {
+  const n = Number.parseInt(hex.slice(1), 16)
+  const ch = (v: number): string =>
+    Math.min(255, Math.round(v * f))
+      .toString(16)
+      .padStart(2, '0')
+  return `#${ch(n >> 16)}${ch((n >> 8) & 255)}${ch(n & 255)}`
+}
+
+/** Scooter body and seat colours. White with a red seat is most common. */
+const SCOOTERS: readonly [string, string][] = [
+  ['#f4f4f2', '#e2403a'],
+  ['#f4f4f2', '#e2403a'],
+  ['#9ee0cf', '#4a3328'],
+  ['#f6c445', '#3a3434'],
+  ['#e8453c', '#f4efe6'],
+  ['#7fb2ff', '#3a3434'],
+]
+const HAIR = ['#2b1d14', '#4a2c1a', '#1c1c1c', '#7a4a2a', '#b98a4a']
+const HELM = ['#f2c230', '#e8453c', '#2f6fe0', '#f4f4f2', '#17b8a6']
+const LITTER = ['#ff3b30', '#ffffff', '#2ecc71', '#ffd60a']
+const SKIN = '#e5a882'
+/** Colour behind the scene, where no ground is drawn. */
+const BACK = '#d6cebe'
 const VT: Record<Vio, string> = {
   red: 'Red light jump',
   speed: 'Speeding',
@@ -117,13 +401,18 @@ const VT: Record<Vio, string> = {
   school: 'Over the school-zone limit',
   pillion: 'Pillion without helmet',
 }
-const FROM: Record<Dir, string> = {S: 'north', N: 'south', E: 'west', W: 'east'}
-
-const axisOf = (d: Dir): 'NS' | 'EW' => (d === 'S' || d === 'N' ? 'NS' : 'EW')
-const laneC = (d: Dir, l: 0 | 1): number => {
-  const o = l ? 60 : 20
-  return d === 'S' || d === 'W' ? -o : o
+const LIGHT_COL: Record<Light, string> = {
+  g: '#39e27a',
+  a: '#ffc53d',
+  r: '#ff4d4d',
 }
+const LIGHT_OFF: Record<Light, string> = {
+  g: '#1d4229',
+  a: '#4e4220',
+  r: '#4e2626',
+}
+
+const yrOf = (x: number, y: number): number => x * SY + y * CY
 const pick = <T>(arr: readonly T[], r: number): T =>
   arr[Math.min(arr.length - 1, Math.floor(r * arr.length))] as T
 
@@ -138,29 +427,6 @@ export function rng(seed: number): () => number {
   }
 }
 
-function cross(o: Pt, a: Pt, b: Pt): number {
-  return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
-}
-
-function hull(pts: Pt[]): Pt[] {
-  const sorted = [...pts].sort((a, b) => a[0] - b[0] || a[1] - b[1])
-  const half = (list: Pt[]): Pt[] => {
-    const out: Pt[] = []
-    for (const p of list) {
-      while (out.length > 1) {
-        const a = out[out.length - 2]
-        const b = out[out.length - 1]
-        if (a && b && cross(a, b, p) <= 0) out.pop()
-        else break
-      }
-      out.push(p)
-    }
-    out.pop()
-    return out
-  }
-  return [...half(sorted), ...half([...sorted].reverse())]
-}
-
 function area(p: readonly Pt[]): number {
   let a = 0
   for (let i = 0; i < p.length; i++) {
@@ -169,6 +435,30 @@ function area(p: readonly Pt[]): number {
     if (q && r) a += q[0] * r[1] - r[0] * q[1]
   }
   return a
+}
+
+/** Rounded rectangle footprint, in the same turn order as a box. */
+function rrect(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  r: number,
+): Pt[] {
+  const k = Math.max(0, Math.min(r, (x1 - x0) / 2, (y1 - y0) / 2))
+  const cs: [number, number, number][] = [
+    [x0 + k, y0 + k, Math.PI],
+    [x1 - k, y0 + k, Math.PI * 1.5],
+    [x1 - k, y1 - k, 0],
+    [x0 + k, y1 - k, Math.PI * 0.5],
+  ]
+  const out: Pt[] = []
+  for (const [cx, cy, a0] of cs)
+    for (let i = 0; i <= 3; i++) {
+      const a = a0 + (i / 3) * (Math.PI / 2)
+      out.push([cx + Math.cos(a) * k, cy + Math.sin(a) * k])
+    }
+  return out
 }
 
 const shadeCache = new Map<string, string>()
@@ -183,52 +473,196 @@ function shade(hex: string, f: number): string {
   return c
 }
 
-function makeScene(): {bld: Building[]; trees: Pt[]} {
-  const r = rng(7)
-  const raw: [number, number, number, number, number, string][] = [
-    [-480, -470, -290, -145, 150, '#e9c46a'],
-    [-275, -400, -145, -145, 95, '#a8c5da'],
-    [145, -380, 290, -145, 120, '#e4a691'],
-    [305, -480, 480, -145, 170, '#c3b6e8'],
-    [-440, 145, -270, 300, 38, '#cfe0b0'],
-    [-255, 145, -145, 250, 26, '#f1d3a6'],
-    [145, 145, 265, 255, 30, '#b9d7ea'],
-    [280, 145, 450, 320, 46, '#efc2c2'],
-    [-760, -900, -520, -600, 130, '#cdd6e0'],
-    [-470, -860, -180, -620, 90, '#e2cfc0'],
-    [180, -880, 450, -600, 110, '#d6dccb'],
-    [500, -900, 760, -620, 140, '#e3d3e8'],
+function makeTowers(): Tower[] {
+  // Colours picked from the reference image.
+  const cols = [
+    '#45378d',
+    '#28c313',
+    '#f5ae53',
+    '#ada3db',
+    '#01a394',
+    '#ea5a19',
   ]
-  const bld = raw.map(([x0, y0, x1, y1, h, c]) => ({
-    x0,
-    y0,
-    x1,
-    y1,
-    h,
-    c,
-    lit: Array.from({length: 41}, () => r() < 0.22),
-  }))
-  const trees: Pt[] = []
-  for (const [sx, sy] of [
-    [-1, -1],
-    [1, -1],
-    [-1, 1],
-    [1, 1],
-  ] as const) {
-    for (const k of [175, 245, 315]) {
-      trees.push([sx * 124, sy * k], [sx * k, sy * 124])
-    }
+  const out: Tower[] = []
+  let x = -720
+  let i = 0
+  while (x < 720) {
+    const w = 80 + ((i * 29) % 50)
+    out.push({
+      x0: x,
+      x1: x + w,
+      y0: -230 - ((i * 17) % 40),
+      y1: -130,
+      h: 110 + ((i * 53) % 120),
+      c: pick(cols, (i % cols.length) / cols.length),
+      i,
+    })
+    x += w + 14
+    i++
   }
-  return {bld, trees}
+  return out
 }
 
-const SCENE = makeScene()
-const POLES: readonly {x: number; y: number; d: Dir}[] = [
-  {x: -100, y: -100, d: 'S'},
-  {x: 100, y: -100, d: 'W'},
-  {x: 100, y: 100, d: 'N'},
-  {x: -100, y: 100, d: 'E'},
-]
+const TOWERS = makeTowers()
+
+/** Shrubs, bushes and flowers on the lawn. Fixed, so the same every time. */
+const LAWN_R = rng(7)
+const CONES: readonly [number, number, number][] = Array.from(
+  {length: 520},
+  () =>
+    [-560 + LAWN_R() * 1040, 122 + LAWN_R() * 290, LAWN_R()] as [
+      number,
+      number,
+      number,
+    ],
+).sort((a, b) => yrOf(a[0], a[1]) - yrOf(b[0], b[1]))
+const BUSHES: readonly [number, number, number][] = Array.from(
+  {length: 22},
+  () =>
+    [-520 + LAWN_R() * 960, 130 + LAWN_R() * 260, LAWN_R()] as [
+      number,
+      number,
+      number,
+    ],
+)
+const FLOWERS: readonly [number, number, string][] = Array.from(
+  {length: 150},
+  () =>
+    [
+      -560 + LAWN_R() * 1040,
+      118 + LAWN_R() * 290,
+      pick(['#ff3b30', '#ff6a1a', '#ff3b30', '#ffb03a'], LAWN_R()),
+    ] as [number, number, string],
+)
+const FAR_LAMPS: readonly Pt[] = [-470, -330, -190, 120, 280, 440].map(
+  x => [x, -98] as const,
+)
+const NEAR_LAMPS: readonly Pt[] = [-440, -300, -160, 60, 220, 360].map(
+  x => [x, 90] as const,
+)
+const BENCHES: readonly Pt[] = [-390, -250, -110, 150, 310].map(
+  x => [x, 98] as const,
+)
+
+/** Loads an image. With cors, the server must allow it (for trimming). */
+function loadImage(url: string, cors: boolean): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image()
+    if (cors) img.crossOrigin = 'anonymous'
+    img.decoding = 'async'
+    img.onload = () => (img.naturalWidth ? resolve(img) : reject(Error(url)))
+    img.onerror = () => reject(Error(url))
+    img.src = url
+  })
+}
+
+/**
+ * The box around the visible pixels of an image: x0, y0, x1, y1. Null when
+ * the pixels cannot be read (an image without CORS) or the image is empty.
+ */
+function trimBox(img: HTMLImageElement): BB | null {
+  const H = 120
+  const W = Math.max(1, Math.round((img.naturalWidth / img.naturalHeight) * H))
+  const c = document.createElement('canvas')
+  c.width = W
+  c.height = H
+  const g = c.getContext('2d', {willReadFrequently: true})
+  if (!g) return null
+  g.drawImage(img, 0, 0, W, H)
+  let px: Uint8ClampedArray
+  try {
+    px = g.getImageData(0, 0, W, H).data
+  } catch {
+    return null
+  }
+  let x0 = W
+  let y0 = H
+  let x1 = -1
+  let y1 = -1
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++)
+      if ((px[(y * W + x) * 4 + 3] ?? 0) > 24) {
+        x0 = Math.min(x0, x)
+        x1 = Math.max(x1, x)
+        y0 = Math.min(y0, y)
+        y1 = Math.max(y1, y)
+      }
+  if (x1 < 0) return null
+  const kx = img.naturalWidth / W
+  const ky = img.naturalHeight / H
+  return [x0 * kx, y0 * ky, (x1 + 1) * kx, (y1 + 1) * ky]
+}
+
+/**
+ * Finds the head in a Snoovatar sprite: the widest row in the top part.
+ * The helmet then covers the top of the head and leaves the eyes free.
+ * Null when the pixels cannot be read.
+ */
+function findHead(
+  g: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+): Avatar['helm'] | null {
+  let px: Uint8ClampedArray
+  try {
+    px = g.getImageData(0, 0, w, h).data
+  } catch {
+    return null
+  }
+  // Longest run of solid pixels in each row: [start, length].
+  const runs: [number, number][] = []
+  const rows = Math.floor(h * 0.6)
+  for (let y = 0; y < rows; y++) {
+    let best: [number, number] = [0, 0]
+    let st = -1
+    for (let x = 0; x <= w; x++) {
+      const solid = x < w && (px[(y * w + x) * 4 + 3] ?? 0) > 40
+      if (solid && st < 0) st = x
+      if (!solid && st >= 0) {
+        if (x - st > best[1]) best = [st, x - st]
+        st = -1
+      }
+    }
+    runs.push(best)
+  }
+  let wide = 0
+  for (let y = 1; y < rows; y++)
+    if ((runs[y]?.[1] ?? 0) > (runs[wide]?.[1] ?? 0)) wide = y
+  const [x0, hw] = runs[wide] ?? [0, 0]
+  if (hw < w * 0.2) return null
+  // Head top: the first row at least half as wide as the head.
+  const top = runs.findIndex(r => r[1] >= hw * 0.5)
+  return {
+    x: (x0 + hw / 2) / w,
+    y: (top + hw * 0.2) / h,
+    rx: (hw * 0.52) / w,
+    ry: (hw * 0.32) / h,
+  }
+}
+
+/** Cuts the head and body out of a Snoovatar and fades the bottom. */
+function makeAvatar(img: HTMLImageElement): Avatar | null {
+  const box = trimBox(img) ?? [0, 0, img.naturalWidth, img.naturalHeight]
+  const bw = box[2] - box[0]
+  const bh = (box[3] - box[1]) * AV.crop
+  if (bw <= 0 || bh <= 0) return null
+  const sh = 160
+  const sw = Math.max(1, Math.round((sh * bw) / bh))
+  const c = document.createElement('canvas')
+  c.width = sw
+  c.height = sh
+  const g = c.getContext('2d', {willReadFrequently: true})
+  if (!g) return null
+  g.drawImage(img, box[0], box[1], bw, bh, 0, 0, sw, sh)
+  const helm = findHead(g, sw, sh) ?? AV.helm
+  g.globalCompositeOperation = 'destination-out'
+  const fade = g.createLinearGradient(0, sh * 0.78, 0, sh)
+  fade.addColorStop(0, 'rgba(0,0,0,0)')
+  fade.addColorStop(1, 'rgba(0,0,0,1)')
+  g.fillStyle = fade
+  g.fillRect(0, sh * 0.78, sw, sh * 0.22)
+  return {spr: c, ar: sw / sh, helm}
+}
 
 export class Junction {
   state: 'attract' | 'play' | 'end' = 'attract'
@@ -238,37 +672,58 @@ export class Junction {
   muted = false
 
   readonly #canvas: HTMLCanvasElement
-  readonly #ctx: CanvasRenderingContext2D
+  readonly #main: CanvasRenderingContext2D
+  readonly #bg: HTMLCanvasElement
+  readonly #bgCtx: CanvasRenderingContext2D
+  /** The context that the draw helpers paint on (main or background). */
+  #g: CanvasRenderingContext2D
   readonly #host: HTMLElement
   readonly #hooks: EngineHooks
   readonly #reduced: boolean
   readonly #ro: ResizeObserver
-  #rule: Rule = RULES[0]
-  #W = 400
-  #H = 700
+  #W = 360
+  #H = 720
   #DPR = 1
   #K = 1
   #CX = 200
-  #CY = 380
+  #CYc = 400
+  #bgDirty = true
   #raf = 0
   #last = 0
+  /** Traffic random stream. Same seed, same traffic. */
+  #R: () => number
+  /** Walker random stream. */
+  #PR: () => number
+  /** Time of the next vehicle in the endless schedule. */
+  #nextT = 0.2
+  #run = 0
+  #runKind: Kind = 'car'
   #Q: Spec[] = []
   #pend: Spec[] = []
   #V: Veh[] = []
   #peds: Ped[] = []
+  #litter: Litter[] = []
+  #pid = 0
+  #level: Level = LEVEL1
+  #goal = LEVEL1.goal
+  /** Loaded Snoovatars for the scooter riders. */
+  #avs: Avatar[] = []
+  /** The player's own Snoovatar. */
+  #me: Avatar | null = null
+  #avGen = 0
+  /** Clock time when the level ends, or -1 while it runs. */
+  #endAt = -1
+  #secs = 0
   #floats: Float[] = []
   #stamps: Stamp[] = []
-  #glows: [Pt, string][] = []
+  #glows: [Pt, string, number][] = []
   #vid = 0
   #stats = {ok: 0, wrong: 0, missed: 0, ambOk: 0, ambTotal: 0, bestCombo: 0}
-  #light: {axis: 'NS' | 'EW'; st: Light | 'x'; t: number} = {
-    axis: 'NS',
-    st: 'g',
-    t: 5.5,
-  }
-  #hold: 'NS' | 'EW' | null = null
+  #light: {st: Light; t: number} = {st: 'g', t: 5.5}
+  #hold = false
   #holdAmb: Veh | null = null
-  #pedT = 0
+  #crossT = 0
+  #walkT = 0
   #shake = 0
   #hitstop = 0
   #sirenT = 0
@@ -284,9 +739,16 @@ export class Junction {
     this.#canvas = canvas
     const ctx = canvas.getContext('2d')
     if (!ctx) throw Error('no 2d context')
-    this.#ctx = ctx
+    this.#main = ctx
+    this.#g = ctx
+    this.#bg = document.createElement('canvas')
+    const bgCtx = this.#bg.getContext('2d')
+    if (!bgCtx) throw Error('no 2d context')
+    this.#bgCtx = bgCtx
     this.#host = box
     this.#hooks = hooks
+    this.#R = rng((Math.random() * 1e9) | 0)
+    this.#PR = rng((Math.random() * 1e9) | 0)
     this.#reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
     this.#ro = new ResizeObserver(() => this.#resize())
     this.#ro.observe(box)
@@ -294,10 +756,6 @@ export class Junction {
     canvas.addEventListener('pointerdown', ev => this.#tap(ev))
     this.#last = performance.now()
     this.#raf = requestAnimationFrame(t => this.#frame(t))
-  }
-
-  setRule(rule: Rule): void {
-    this.#rule = rule
   }
 
   /** Stops the loop when the post is off screen. */
@@ -311,19 +769,54 @@ export class Junction {
     }
   }
 
+  /**
+   * Snoovatar image URLs for the scooter riders. mine is the player's own
+   * URL: it rides more often. URLs that fail to load are skipped.
+   */
+  setAvatars(urls: readonly string[], mine: string | null = null): void {
+    const gen = ++this.#avGen
+    this.#avs = []
+    this.#me = null
+    for (const url of urls.slice(0, 12)) {
+      void loadImage(url, true)
+        .catch(() => loadImage(url, false))
+        .then(img => {
+          if (gen !== this.#avGen) return
+          const av = makeAvatar(img)
+          if (!av) return
+          this.#avs.push(av)
+          if (url === mine) this.#me = av
+        })
+        .catch(() => {
+          // Blocked or missing image: riders keep our own look.
+        })
+    }
+  }
+
+  /** Picks the Snoovatar of a rider. The player's own one rides 1 in 3. */
+  #pickAvatar(id: number): Avatar | null {
+    const n = this.#avs.length
+    if (!n) return null
+    if (this.#me && (id % 3 === 0 || n === 1)) return this.#me
+    return this.#avs[id % n] ?? null
+  }
+
   get mult(): number {
     return 1 + Math.min(this.combo, 8) * 0.25
   }
 
-  get remaining(): number {
-    return Math.max(0, SHIFT_SECONDS - this.clk)
+  /** Correct fines in this level. */
+  get progress(): number {
+    return this.#stats.ok
   }
 
-  /** The ambulance that the Green corridor button would help, if any. */
+  get goal(): number {
+    return this.#goal
+  }
+
+  /** True when an ambulance waits for the Green corridor button. */
   get corridorNeeded(): boolean {
-    if (this.state !== 'play') return false
-    const amb = this.#corridorAmb()
-    return !!amb && this.#hold !== axisOf(amb.d)
+    return this.state === 'play' && !this.#hold && !!this.#corridorAmb()
   }
 
   /** Creates the audio context. Call it from a click handler. */
@@ -353,25 +846,35 @@ export class Junction {
     }
     this.#V = []
     this.#peds = []
+    this.#litter = []
     this.#floats = []
     this.#stamps = []
     this.#pend = []
-    this.#Q = this.#schedule(seed)
-    this.#light = {axis: 'NS', st: 'g', t: 5.5}
-    this.#hold = null
+    this.#Q = []
+    this.#R = rng(seed)
+    this.#PR = rng(seed ^ 0x5bd1e995)
+    this.#nextT = 0.2
+    this.#run = 0
+    this.#runKind = 'car'
+    this.#endAt = -1
+    this.#secs = 0
+    this.#level = LEVEL1
+    this.#goal = LEVEL1.goal
+    this.#light = {st: 'g', t: 5.5}
+    this.#hold = false
     this.#holdAmb = null
+    // Two clean walkers are on the pavements from the start.
+    const first = Math.min(2, this.#level.walkers)
+    for (let i = 0; i < first; i++) this.#addWalker(-300 + i * 420, false)
+    this.#walkT = this.#level.walkGap[0]
   }
 
   pressCorridor(): void {
     const amb = this.#corridorAmb()
     if (!amb || this.state !== 'play') return
-    const axis = axisOf(amb.d)
-    this.#hold = axis
+    this.#hold = true
     this.#holdAmb = amb
-    if (this.#light.axis !== axis && this.#light.st === 'g') {
-      this.#light.st = 'a'
-      this.#light.t = 0.6
-    }
+    if (this.#light.st !== 'g') this.#light = {st: 'g', t: 3}
     this.#tone(880, 0.1, 'square', 0.05)
     this.#hooks.onToast?.('Green corridor open', 'ok')
   }
@@ -389,80 +892,62 @@ export class Junction {
     this.#W = Math.max(240, r.width)
     this.#H = Math.max(200, r.height)
     this.#DPR = Math.min(2, window.devicePixelRatio || 1)
-    this.#canvas.width = Math.round(this.#W * this.#DPR)
-    this.#canvas.height = Math.round(this.#H * this.#DPR)
+    for (const c of [this.#canvas, this.#bg]) {
+      c.width = Math.round(this.#W * this.#DPR)
+      c.height = Math.round(this.#H * this.#DPR)
+    }
     this.#canvas.style.width = `${this.#W}px`
     this.#canvas.style.height = `${this.#H}px`
-    this.#K = Math.min(this.#W / 470, this.#H / 800)
-    this.#CX = this.#W / 2
-    this.#CY = this.#H * 0.54
+    // Portrait: fit the road to the width. Landscape: fit to the height.
+    // Close camera, like the reference image: vehicles look big.
+    this.#K = Math.min(this.#W / 290, this.#H / 540) * 1.3
+    this.#CX = this.#W * 0.55
+    this.#CYc = this.#H * 0.6
+    this.#bgDirty = true
   }
 
+  /** Level 1 traffic: helmets and red lights. */
   #spec(R: () => number, t: number): Spec {
     const r = R()
-    const dir = pick(DIRS, R())
-    const lane: 0 | 1 = R() < 0.5 ? 0 : 1
+    const lane = pick([0, 1, 2] as const, R())
     const col = pick(CARC, R())
     const rr = R()
-    const rp = R()
     const rs = R()
     let kind: Kind = 'car'
     let vio: Vio | null = null
     let bare = false
-    let pil: 0 | 1 | 2 = 0
-    const rule = this.#rule.id
-    if (r < 0.09 && rule === 'trucks') {
-      kind = 'truck'
-      vio = 'truck'
-    } else if (r < 0.05) {
-      kind = 'truck'
-    } else if (r < 0.44) {
+    // No more than 3 scooters or 3 cars in a row: the road looks mixed.
+    let r2 = r
+    if (this.#run >= 3 && this.#runKind === 'bike' && r2 >= 0.05) r2 = 0.75
+    else if (this.#run >= 3 && this.#runKind === 'car') r2 = 0.3
+    // Level 1 is calm: few vehicles, but a larger share break a rule.
+    if (r2 < 0.05) kind = 'truck'
+    else if (r2 < 0.5) {
       kind = 'bike'
-      if (rr < 0.22) {
+      if (rr < 0.36) {
         bare = true
         vio = 'helmet'
-      } else if (rr < 0.3) vio = 'red'
-      if (rule === 'pillion' && rp < 0.45) {
-        pil = rp < 0.25 ? 2 : 1
-        if (pil === 2 && !vio) vio = 'pillion'
-      }
-    } else if (rr < 0.09) vio = 'red'
-    else if (rr < 0.16) vio = 'zebra'
-    else if (rr < 0.23) vio = 'speed'
-    else if (rule === 'school' && rr < 0.37) vio = 'school'
-    return {t, dir, lane, kind, vio, col, bare, pil, r: rs}
+      } else if (rr < 0.5) vio = 'red'
+    } else if (rr < 0.18) vio = 'red'
+    this.#run = kind === this.#runKind ? this.#run + 1 : 1
+    this.#runKind = kind
+    return {t, lane, kind, vio, col, bare, pil: 0, r: rs}
   }
 
-  #schedule(seed: number): Spec[] {
-    const R = rng(seed)
-    const ev: Spec[] = []
-    let t = 0.3
-    while (t < SHIFT_SECONDS - 6) {
-      ev.push(this.#spec(R, t))
-      t += 0.42 + R() * 0.5
+  /** Keeps 8 seconds of traffic in the queue. The level has no end time. */
+  #fill(): void {
+    while (this.#nextT < this.clk + 8) {
+      this.#Q.push(this.#spec(this.#R, this.#nextT))
+      this.#nextT += 1.2 + this.#R() * 1.0
     }
-    for (const at of [15 + R() * 5, 46 + R() * 7]) {
-      ev.push({
-        t: at,
-        dir: pick(DIRS, R()),
-        lane: 0,
-        kind: 'amb',
-        vio: null,
-        col: '#f4f4f1',
-        bare: false,
-        pil: 0,
-        r: 0.5,
-      })
-    }
-    return ev.sort((a, b) => a.t - b.t)
   }
 
   #makeV(sp: Spec): Veh {
     const size: Record<Kind, [number, number, number, number]> = {
-      bike: [26, 10, 88, 26],
-      truck: [68, 26, 62, 30],
+      bike: [36, 12, 58, 36],
+      truck: [68, 26, 42, 30],
       amb: [52, 26, 130, 29],
-      car: [42, 22, 80, 20],
+      car: [46, 24, 52, 19],
     }
     const [len, w, base, top] = size[sp.kind]
     let speed = base
@@ -471,7 +956,6 @@ export class Junction {
     speed *= 0.94 + sp.r * 0.12
     return {
       id: this.#vid++,
-      d: sp.dir,
       lane: sp.lane,
       kind: sp.kind,
       vio: sp.vio,
@@ -487,7 +971,6 @@ export class Junction {
       t0: this.clk,
       bare: sp.bare,
       pil: sp.pil,
-      lc: laneC(sp.dir, sp.lane),
       ideal: (SEND - S0) / speed,
       bb: null,
     }
@@ -495,10 +978,8 @@ export class Junction {
 
   // ----------------------------------------------------------- simulation
 
-  #laneFree(d: Dir, l: 0 | 1): boolean {
-    return !this.#V.some(
-      v => v.d === d && v.lane === l && v.s - v.len < S0 + 14,
-    )
+  #laneFree(l: Lane): boolean {
+    return !this.#V.some(v => v.lane === l && v.s - v.len < S0 + 14)
   }
 
   #spawnDue(): void {
@@ -507,12 +988,12 @@ export class Junction {
       if (sp) this.#pend.push(sp)
     }
     this.#pend = this.#pend.filter(sp => {
-      if (this.#laneFree(sp.dir, sp.lane)) {
+      if (this.#laneFree(sp.lane)) {
         const v = this.#makeV(sp)
         this.#V.push(v)
         if (v.kind === 'amb' && this.state === 'play') {
           this.#stats.ambTotal++
-          this.#hooks.onToast?.(`Ambulance coming from the ${FROM[v.d]}`, 'bad')
+          this.#hooks.onToast?.('Ambulance coming. Clear the way!', 'bad')
         }
         return false
       }
@@ -520,45 +1001,23 @@ export class Junction {
     })
   }
 
-  #lightOf(d: Dir): Light {
-    if (this.#light.st === 'x') return 'r'
-    return this.#light.axis === axisOf(d) ? this.#light.st : 'r'
-  }
-
   #stepLights(dt: number): void {
     const L = this.#light
-    if (this.#hold && L.axis === this.#hold && L.st === 'g') {
+    if (this.#hold && L.st === 'g') {
       L.t = Math.max(L.t, 1.5)
       return
     }
     L.t -= dt
     if (L.t > 0) return
-    if (L.st === 'g') {
-      L.st = 'a'
-      L.t = 1.3
-    } else if (L.st === 'a') {
-      L.st = 'x'
-      L.t = 0.7
-    } else {
-      L.axis = this.#hold ?? (L.axis === 'NS' ? 'EW' : 'NS')
-      L.st = 'g'
-      L.t = 5.5
-    }
+    if (L.st === 'g') this.#light = {st: 'a', t: 1.4}
+    else if (L.st === 'a') this.#light = {st: 'r', t: 4.8}
+    else this.#light = {st: 'g', t: 5.5}
   }
 
-  #seg(v: Veh, a0: number, a1: number, c0: number, c1: number): BB {
-    const L = v.lc
-    const s = v.s
-    switch (v.d) {
-      case 'S':
-        return [L + c0, s - a1, L + c1, s - a0]
-      case 'N':
-        return [L + c0, -s + a0, L + c1, -s + a1]
-      case 'E':
-        return [s - a1, L + c0, s - a0, L + c1]
-      default:
-        return [-s + a0, L + c0, -s + a1, L + c1]
-    }
+  /** A pedestrian on the zebra in front of this lane. */
+  #pedInLane(l: Lane): boolean {
+    const y = laneY(l)
+    return this.#peds.some(p => p.cross && Math.abs(p.y - y) < 20)
   }
 
   #mark(v: Veh): void {
@@ -566,13 +1025,13 @@ export class Junction {
   }
 
   #update(dt: number): void {
+    const L = this.#light.st
     for (const v of this.#V) {
       let lim = 1e9
       let ahead: Veh | null = null
       for (const o of this.#V) {
         if (
           o !== v &&
-          o.d === v.d &&
           o.lane === v.lane &&
           o.s > v.s &&
           (!ahead || o.s < ahead.s)
@@ -580,19 +1039,23 @@ export class Junction {
           ahead = o
       }
       if (ahead) lim = ahead.s - ahead.len - 9
-      const L = this.#lightOf(v.d)
-      if (v.kind !== 'amb' && L !== 'g') {
-        if (v.vio === 'zebra') {
-          if (v.s <= ZSTOP + 0.01) lim = Math.min(lim, ZSTOP)
-        } else if (
-          v.vio !== 'red' &&
-          v.s <= STOP + 0.01 &&
-          !(L === 'a' && v.s > STOP - 28)
-        ) {
-          lim = Math.min(lim, STOP)
+      if (v.kind !== 'amb') {
+        if (L !== 'g') {
+          if (v.vio === 'zebra') {
+            if (v.s <= ZSTOP + 0.01) lim = Math.min(lim, ZSTOP)
+          } else if (
+            v.vio !== 'red' &&
+            v.s <= STOP + 0.01 &&
+            !(L === 'a' && v.s > STOP - 28)
+          ) {
+            lim = Math.min(lim, STOP)
+          }
         }
+        // Drivers who keep the rules also wait for people on the zebra.
+        if (v.vio !== 'red' && v.s <= STOP + 0.01 && this.#pedInLane(v.lane))
+          lim = Math.min(lim, STOP)
       }
-      v.v = Math.min(v.sp, v.v + 240 * dt)
+      v.v = Math.min(v.sp, v.v + 150 * dt)
       const room = lim - v.s
       if (room < 220)
         v.v = Math.min(v.v, Math.sqrt(2 * 340 * Math.max(0, room)))
@@ -607,7 +1070,13 @@ export class Junction {
           this.#mark(v)
       }
       v.s = ns
-      if (v.vio && !v.hit && v.s > -520 && v.vio !== 'red' && v.vio !== 'zebra')
+      if (
+        v.vio &&
+        !v.hit &&
+        v.s > VISIBLE &&
+        v.vio !== 'red' &&
+        v.vio !== 'zebra'
+      )
         this.#mark(v)
     }
     this.#V = this.#V.filter(v => {
@@ -618,8 +1087,8 @@ export class Junction {
       return true
     })
     const ha = this.#holdAmb
-    if (ha && (ha.s > 140 || !this.#V.includes(ha))) {
-      this.#hold = null
+    if (ha && (ha.s > 60 || !this.#V.includes(ha))) {
+      this.#hold = false
       this.#holdAmb = null
     }
   }
@@ -648,86 +1117,199 @@ export class Junction {
     }
   }
 
+  /** Adds one walker on a pavement. At x = null it starts off screen. */
+  #addWalker(x: number | null, canLitter = true): void {
+    const P = this.#PR
+    const dir = P() < 0.5 ? -1 : 1
+    const near = P() < 0.6
+    const y = near ? 78 + P() * 10 : -88 + P() * 10
+    const speed = 20 + P() * 10
+    const lk = pick(LOOKS, P())
+    const lit = canLitter && P() < this.#level.litter ? 1 : 0
+    const tx = 40 + P() * 200
+    this.#peds.push({
+      id: this.#pid++,
+      x: x ?? -520 * dir,
+      y,
+      vx: speed * dir,
+      vy: 0,
+      lk,
+      dog: !!lk.dog,
+      cross: false,
+      lit,
+      tx,
+      hit: null,
+      fined: false,
+      ph: P() * 6,
+      thr: -1,
+      bb: null,
+    })
+  }
+
   #updPeds(dt: number): void {
-    this.#pedT -= dt
     const L = this.#light
-    if (this.#pedT <= 0) {
-      this.#pedT = 0.45 + Math.random() * 0.7
-      if (L.st === 'g' && L.t > 2 && this.#peds.length < 10) {
-        const side = Math.random() < 0.5 ? -1 : 1
-        const dn = Math.random() < 0.5 ? -1 : 1
-        const j = Math.random() * 8 - 4
-        const c = pick(PC, Math.random())
-        if (L.axis === 'NS')
-          this.#peds.push({
-            x: side * 98 + j,
-            y: -92 * dn,
-            vx: 0,
-            vy: 32 * dn,
-            dn,
-            c,
-          })
-        else
-          this.#peds.push({
-            x: -92 * dn,
-            y: side * 98 + j,
-            vx: 32 * dn,
-            vy: 0,
-            dn,
-            c,
-          })
+    const P = this.#PR
+    // People cross on red, while there is time left to cross.
+    this.#crossT -= dt
+    if (this.#crossT <= 0) {
+      this.#crossT = 0.35 + P() * 0.5
+      if (
+        L.st === 'r' &&
+        L.t > 2.2 &&
+        this.#peds.filter(p => p.cross).length < this.#level.crossers
+      ) {
+        const dn = P() < 0.5 ? -1 : 1
+        this.#peds.push({
+          id: this.#pid++,
+          x: -52 + P() * 24,
+          y: -80 * dn,
+          vx: 0,
+          vy: (34 + P() * 8) * dn,
+          lk: pick(LOOKS, P()),
+          dog: false,
+          cross: true,
+          lit: 0,
+          tx: 0,
+          hit: null,
+          fined: false,
+          ph: P() * 6,
+          thr: -1,
+          bb: null,
+        })
       }
+    }
+    // People walk along both pavements. Some drop litter. The level sets
+    // how many: few in Level 1, more in later levels.
+    this.#walkT -= dt
+    if (this.#walkT <= 0) {
+      const [g0, g1] = this.#level.walkGap
+      this.#walkT = g0 + P() * (g1 - g0)
+      if (this.#peds.filter(p => !p.cross).length < this.#level.walkers)
+        this.#addWalker(null)
     }
     for (const p of this.#peds) {
       p.x += p.vx * dt
       p.y += p.vy * dt
+      if (p.lit === 1 && Math.abs(p.x) < p.tx && this.#onScreen(p.bb))
+        this.#throwLitter(p)
     }
-    this.#peds = this.#peds.filter(p => (p.vx ? p.x * p.dn : p.y * p.dn) < 94)
+    this.#peds = this.#peds.filter(p => {
+      const stay = p.cross ? Math.abs(p.y) < 82 : Math.abs(p.x) < 560
+      if (!stay && p.hit && !p.fined && this.state === 'play') {
+        this.#stats.missed++
+        this.score -= 25
+        this.combo = 0
+        this.#hooks.onToast?.(`Missed: ${p.hit} −25`, 'bad')
+      }
+      return stay
+    })
+    for (const l of this.#litter) {
+      l.t += dt
+      if (l.landed) continue
+      l.trail.push([l.x, l.y, l.z])
+      if (l.trail.length > 12) l.trail.shift()
+      l.x += l.vx * dt
+      l.y += l.vy * dt
+      l.vz -= 220 * dt
+      l.z += l.vz * dt
+      if (l.z <= 0.6) {
+        l.z = 0.6
+        l.landed = true
+        l.t = 0
+        l.trail = []
+      }
+    }
+    this.#litter = this.#litter.filter(l => !l.landed || l.t < 9)
+  }
+
+  /** True when a box is well inside the play area (below the HUD). */
+  #onScreen(bb: BB | null): boolean {
+    if (!bb) return false
+    const m = 24
+    return (
+      bb[0] > m && bb[2] < this.#W - m && bb[1] > 130 && bb[3] < this.#H - m
+    )
+  }
+
+  /** The walker throws litter: onto the lawn, or toward the buildings. */
+  #throwLitter(p: Ped): void {
+    const P = this.#PR
+    p.lit = 2
+    p.hit = 'Littering'
+    p.thr = this.clk
+    const toward = p.y > 0 ? 1 : -1
+    const dist = p.y > 0 ? 40 + P() * 50 : 16 + P() * 10
+    const T = 0.82
+    this.#litter.push({
+      pid: p.id,
+      x: p.x,
+      y: p.y + 4 * toward,
+      z: 16,
+      vx: p.vx * 0.6,
+      vy: (dist / T) * toward,
+      vz: 70,
+      t: 0,
+      c: pick(LITTER, P()),
+      landed: false,
+      trail: [],
+    })
+    if (this.state === 'play') this.#tone(520, 0.07, 'triangle', 0.04, 300)
   }
 
   #corridorAmb(): Veh | undefined {
-    return this.#V.find(v => v.kind === 'amb' && v.s < STOP - 4)
+    return this.#V.find(
+      v => v.kind === 'amb' && v.s < STOP - 4 && v.s > VISIBLE - 200,
+    )
   }
 
   #endShift(): void {
     this.state = 'end'
-    this.#hooks.onEnd?.({score: this.score, ...this.#stats})
+    this.#hooks.onEnd?.({
+      score: this.score,
+      ...this.#stats,
+      secs: Math.round(this.#secs),
+    })
   }
 
   // ---------------------------------------------------------------- input
 
   #tap(ev: PointerEvent): void {
-    if (this.state !== 'play') return
+    if (this.state !== 'play' || this.#endAt >= 0) return
     const r = this.#canvas.getBoundingClientRect()
     const x = ev.clientX - r.left
     const y = ev.clientY - r.top
-    let best: Veh | null = null
+    // Vehicles get a larger touch area than walkers.
+    const cands: [Veh | Ped, number][] = [
+      ...this.#V.map(v => [v, 24] as [Veh, number]),
+      ...this.#peds.filter(p => !p.cross).map(p => [p, 16] as [Ped, number]),
+    ]
+    let best: Veh | Ped | null = null
     let bd = 1e9
-    for (const v of this.#V) {
-      if (!v.bb || v.fined) continue
-      const [a, b, c, d] = v.bb
+    for (const [o, min] of cands) {
+      if (!o.bb || o.fined) continue
+      const [a, b, c, d] = o.bb
       const cx = (a + c) / 2
       const cy = (b + d) / 2
-      const hw = Math.max(24, (c - a) / 2 + 6)
-      const hh = Math.max(24, (d - b) / 2 + 6)
+      const hw = Math.max(min, (c - a) / 2 + 6)
+      const hh = Math.max(min, (d - b) / 2 + 6)
       if (Math.abs(x - cx) <= hw && Math.abs(y - cy) <= hh) {
         const dd = Math.hypot(x - cx, y - cy)
         if (dd < bd) {
           bd = dd
-          best = v
+          best = o
         }
       }
     }
     if (best) this.#fine(best, x, y)
   }
 
-  #fine(v: Veh, x: number, y: number): void {
+  #fine(o: Veh | Ped, x: number, y: number): void {
     const s = this.#stats
-    if (v.kind === 'amb') {
+    if ('kind' in o && o.kind === 'amb') {
       this.score -= 150
       this.combo = 0
       s.wrong++
-      this.#stamps.push({v, t: 0, txt: 'NO!', c: '#e63946'})
+      this.#stamps.push({o, t: 0, txt: 'NO!', c: '#e63946'})
       this.#floats.push({
         x,
         y: y - 20,
@@ -742,42 +1324,56 @@ export class Junction {
       this.#sfxBad()
       return
     }
-    if (v.hit) {
+    if (o.hit) {
       const pts = Math.round(100 * this.mult)
-      v.fined = true
+      o.fined = true
       this.score += pts
       this.combo++
       s.ok++
       s.bestCombo = Math.max(s.bestCombo, this.combo)
-      this.#stamps.push({v, t: 0, txt: 'FINED', c: '#e63946'})
+      this.#stamps.push({o, t: 0, txt: 'FINED', c: '#ff6a1a'})
       this.#floats.push({
         x,
         y: y - 24,
         txt: `+${pts}`,
-        sub: v.hit,
+        sub: o.hit,
         c: '#7CFFB2',
         t: 0,
         big: this.combo > 3,
       })
+      // A fined walker's litter is cleaned up soon.
+      if (!('kind' in o))
+        for (const l of this.#litter)
+          if (l.pid === o.id && l.landed) l.t = Math.max(l.t, 7.6)
       this.#hitstop = 0.16
       this.#sfxGood()
-    } else {
-      this.score -= 50
-      this.combo = 0
-      s.wrong++
-      this.#floats.push({
-        x,
-        y: y - 20,
-        txt: '−50',
-        sub: v.vio ? 'Not yet. Clean so far' : 'Clean driver',
-        c: '#ff6b6b',
-        t: 0,
-        big: false,
-      })
-      this.#shake = 8
-      this.#hooks.onFlash?.()
-      this.#sfxBad()
+      if (s.ok >= this.#goal && this.#endAt < 0) {
+        this.#secs = this.clk
+        this.#endAt = this.clk + 1
+        this.#hooks.onToast?.(`Level ${LEVEL1.num} complete!`, 'ok')
+      }
+      return
     }
+    const pending = 'kind' in o ? !!o.vio : o.lit === 1
+    this.score -= 50
+    this.combo = 0
+    s.wrong++
+    this.#floats.push({
+      x,
+      y: y - 20,
+      txt: '−50',
+      sub: pending
+        ? 'Not yet. Clean so far'
+        : 'kind' in o
+          ? 'Clean driver'
+          : 'Clean walker',
+      c: '#ff6b6b',
+      t: 0,
+      big: false,
+    })
+    this.#shake = 8
+    this.#hooks.onFlash?.()
+    this.#sfxBad()
   }
 
   // ---------------------------------------------------------------- sound
@@ -840,11 +1436,9 @@ export class Junction {
       dt *= 0.3
     }
     this.clk += dt
-    if (this.state === 'play' && this.clk >= SHIFT_SECONDS) this.#endShift()
-    if (this.state !== 'play' && !this.#Q.length && !this.#pend.length) {
-      this.clk = 0
-      this.#Q = this.#schedule((Math.random() * 1e9) | 0)
-    }
+    if (this.state === 'play' && this.#endAt >= 0 && this.clk >= this.#endAt)
+      this.#endShift()
+    this.#fill()
     this.#stepLights(dt)
     this.#spawnDue()
     this.#update(dt)
@@ -857,23 +1451,39 @@ export class Junction {
   // -------------------------------------------------------------- drawing
 
   #P(x: number, y: number, z: number): Pt {
-    const s = (DD / (DD - y * SA - z * CA)) * this.#K
-    return [this.#CX + x * s, this.#CY + (y * CA - z * SA) * s]
+    const xr = x * CY - y * SY
+    const yr = x * SY + y * CY
+    const s = (DD / (DD - yr * SA - z * CA)) * this.#K
+    return [this.#CX + xr * s, this.#CYc + (yr * CA - z * SA) * s]
   }
 
-  #poly(p: readonly Pt[], c: string): void {
-    const ctx = this.#ctx
+  #scaleAt(x: number, y: number, z: number): number {
+    return (DD / (DD - yrOf(x, y) * SA - z * CA)) * this.#K
+  }
+
+  /** Fill, plus a thin stroke in the same colour to hide seams. */
+  #polyS(p: readonly Pt[], c: string | CanvasGradient): void {
+    this.#poly(p, c)
+    const g = this.#g
+    g.strokeStyle = c
+    g.lineWidth = 0.6
+    g.lineJoin = 'round'
+    g.stroke()
+  }
+
+  #poly(p: readonly Pt[], c: string | CanvasGradient): void {
+    const g = this.#g
     const first = p[0]
     if (!first) return
-    ctx.beginPath()
-    ctx.moveTo(first[0], first[1])
+    g.beginPath()
+    g.moveTo(first[0], first[1])
     for (let i = 1; i < p.length; i++) {
       const q = p[i]
-      if (q) ctx.lineTo(q[0], q[1])
+      if (q) g.lineTo(q[0], q[1])
     }
-    ctx.closePath()
-    ctx.fillStyle = c
-    ctx.fill()
+    g.closePath()
+    g.fillStyle = c
+    g.fill()
   }
 
   #gq(x0: number, y0: number, x1: number, y1: number, c: string, z = 0): void {
@@ -888,6 +1498,169 @@ export class Junction {
     )
   }
 
+  /** Draws a prism from 4 footprint corners (clockwise from the far-left). */
+  /**
+   * A prism or a frustum. B and T are the bottom and top footprints, with the
+   * same number of points in the same turn order. With grad, the side faces
+   * get a soft gradient: darker at the bottom, lighter at the top.
+   */
+  #solid(
+    B: readonly Pt[],
+    T: readonly Pt[],
+    z0: number,
+    z1: number,
+    col: string,
+    side?: string,
+    grad = false,
+  ): BB {
+    const t = T.map(p => this.#P(p[0], p[1], z1))
+    const b = B.map(p => this.#P(p[0], p[1], z0))
+    const s = side ?? col
+    const n = B.length
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n
+      const ti = t[i] as Pt
+      const tj = t[j] as Pt
+      const bi = b[i] as Pt
+      const bj = b[j] as Pt
+      const f = [tj, ti, bi, bj]
+      if (area(f) <= 0) continue
+      const wi = B[i] as Pt
+      const wj = B[j] as Pt
+      const dx = wj[0] - wi[0]
+      const dy = wj[1] - wi[1]
+      const ln = Math.hypot(dx, dy) || 1
+      // Light comes from the camera side (+y) and a little from +x.
+      const nx = dy / ln
+      const ny = -dx / ln
+      const k = 0.74 + 0.12 * ny + 0.03 * nx
+      if (grad) {
+        const gr = this.#g.createLinearGradient(
+          (bi[0] + bj[0]) / 2,
+          (bi[1] + bj[1]) / 2,
+          (ti[0] + tj[0]) / 2,
+          (ti[1] + tj[1]) / 2,
+        )
+        gr.addColorStop(0, shade(s, k * 0.78))
+        gr.addColorStop(1, shade(s, Math.min(1.2, k * 1.12)))
+        this.#polyS(f, gr)
+      } else this.#polyS(f, shade(s, k))
+    }
+    this.#polyS(t, shade(col, 1.1))
+    let mnx = 1e9
+    let mny = 1e9
+    let mxx = -1e9
+    let mxy = -1e9
+    for (const p of [...t, ...b]) {
+      mnx = Math.min(mnx, p[0])
+      mxx = Math.max(mxx, p[0])
+      mny = Math.min(mny, p[1])
+      mxy = Math.max(mxy, p[1])
+    }
+    return [mnx, mny, mxx, mxy]
+  }
+
+  #prism(
+    q: readonly [Pt, Pt, Pt, Pt],
+    z0: number,
+    z1: number,
+    col: string,
+    side?: string,
+    grad = false,
+  ): BB {
+    return this.#solid(q, q, z0, z1, col, side, grad)
+  }
+
+  /** Rounded box. The top can be smaller (inset) for a soft, pillow look. */
+  #rbox(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    z0: number,
+    z1: number,
+    r: number,
+    col: string,
+    side?: string,
+    inset = 0,
+  ): BB {
+    return this.#solid(
+      rrect(x0, y0, x1, y1, r),
+      rrect(x0 + inset, y0 + inset, x1 - inset, y1 - inset, r - inset),
+      z0,
+      z1,
+      col,
+      side,
+    )
+  }
+
+  /** Shaded ball (a head or a helmet). */
+  #ball(x: number, y: number, z: number, r: number, col: string): BB {
+    const g = this.#g
+    const c = this.#P(x, y, z)
+    const R = r * this.#scaleAt(x, y, z)
+    const gr = g.createRadialGradient(
+      c[0] - R * 0.35,
+      c[1] - R * 0.4,
+      R * 0.08,
+      c[0],
+      c[1],
+      R,
+    )
+    gr.addColorStop(0, shade(col, 1.28))
+    gr.addColorStop(0.55, col)
+    gr.addColorStop(1, shade(col, 0.66))
+    g.fillStyle = gr
+    g.beginPath()
+    g.arc(c[0], c[1], R, 0, 7)
+    g.fill()
+    return [c[0] - R, c[1] - R, c[0] + R, c[1] + R]
+  }
+
+  /**
+   * A head: a helmet with a dark visor, or a bare head with hair.
+   * (fx, fy) is the way the person faces, in world units.
+   */
+  #head(
+    x: number,
+    y: number,
+    z: number,
+    r: number,
+    fx: number,
+    fy: number,
+    helmet: string | null,
+    hair: string,
+    skin = SKIN,
+  ): BB {
+    const g = this.#g
+    const c = this.#P(x, y, z)
+    const R = (helmet ? r * 1.18 : r) * this.#scaleAt(x, y, z)
+    const bb = this.#ball(x, y, z, helmet ? r * 1.18 : r, helmet ?? skin)
+    g.save()
+    g.beginPath()
+    g.arc(c[0], c[1], R, 0, 7)
+    g.clip()
+    if (helmet) {
+      const v = this.#P(x + fx * r * 0.9, y + fy * r * 0.9, z + r * 0.05)
+      g.fillStyle = '#1c2333'
+      g.beginPath()
+      g.ellipse(v[0], v[1], R * 0.62, R * 0.42, 0, 0, 7)
+      g.fill()
+      g.fillStyle = 'rgba(255,255,255,.55)'
+      g.beginPath()
+      g.ellipse(v[0] - R * 0.18, v[1] - R * 0.12, R * 0.2, R * 0.08, -0.4, 0, 7)
+      g.fill()
+    } else {
+      const h = this.#P(x - fx * r * 0.35, y - fy * r * 0.35, z + r * 0.62)
+      g.fillStyle = hair
+      g.beginPath()
+      g.arc(h[0], h[1], R * 0.95, 0, 7)
+      g.fill()
+    }
+    g.restore()
+    return bb
+  }
+
   #box(
     x0: number,
     y0: number,
@@ -898,35 +1671,18 @@ export class Junction {
     col: string,
     side?: string,
   ): BB {
-    const P = (x: number, y: number, z: number): Pt => this.#P(x, y, z)
-    const a = P(x0, y0, z1)
-    const b = P(x1, y0, z1)
-    const c = P(x1, y1, z1)
-    const d = P(x0, y1, z1)
-    const a0 = P(x0, y0, z0)
-    const b0 = P(x1, y0, z0)
-    const c0 = P(x1, y1, z0)
-    const d0 = P(x0, y1, z0)
-    const s = side ?? col
-    const faces: [Pt[], string][] = [
-      [[d, c, c0, d0], shade(s, 0.86)],
-      [[b, a, a0, b0], shade(s, 0.62)],
-      [[c, b, b0, c0], shade(s, 0.72)],
-      [[a, d, d0, a0], shade(s, 0.72)],
-    ]
-    for (const [f, fc] of faces) if (area(f) > 0) this.#poly(f, fc)
-    this.#poly([a, b, c, d], shade(col, 1.1))
-    let mnx = 1e9
-    let mny = 1e9
-    let mxx = -1e9
-    let mxy = -1e9
-    for (const p of [a, b, c, d, a0, b0, c0, d0]) {
-      mnx = Math.min(mnx, p[0])
-      mxx = Math.max(mxx, p[0])
-      mny = Math.min(mny, p[1])
-      mxy = Math.max(mxy, p[1])
-    }
-    return [mnx, mny, mxx, mxy]
+    return this.#prism(
+      [
+        [x0, y0],
+        [x1, y0],
+        [x1, y1],
+        [x0, y1],
+      ],
+      z0,
+      z1,
+      col,
+      side,
+    )
   }
 
   #shadow(
@@ -937,25 +1693,46 @@ export class Junction {
     h: number,
     al: number,
   ): void {
-    const dx = h * 0.5
-    const dy = h * 0.32
-    const pts: Pt[] = [
-      [x0, y0],
-      [x1, y0],
-      [x1, y1],
-      [x0, y1],
-      [x0 + dx, y0 + dy],
-      [x1 + dx, y0 + dy],
-      [x1 + dx, y1 + dy],
-      [x0 + dx, y1 + dy],
-    ]
+    const dx = h * 0.45
+    const dy = h * 0.3
     this.#poly(
-      hull(pts).map(p => this.#P(p[0], p[1], 0.3)),
+      [
+        this.#P(x0, y0, 0.2),
+        this.#P(x1, y0, 0.2),
+        this.#P(x1 + dx, y0 + dy, 0.2),
+        this.#P(x1 + dx, y1 + dy, 0.2),
+        this.#P(x0 + dx, y1 + dy, 0.2),
+        this.#P(x0, y1, 0.2),
+      ],
       `rgba(20,28,40,${al})`,
     )
   }
 
-  #ground(): void {
+  /** Soft round shadow under a vehicle or a person: 3 layers, no blur. */
+  #softShadow(x0: number, y0: number, x1: number, y1: number): void {
+    const ox = 2.5
+    const oy = 2.5
+    for (const [e, al] of [
+      [3.5, 0.06],
+      [1.8, 0.07],
+      [0.3, 0.09],
+    ] as const) {
+      this.#poly(
+        rrect(x0 + ox - e, y0 + oy - e, x1 + ox + e, y1 + oy + e, 4 + e).map(
+          p => this.#P(p[0], p[1], 0.2),
+        ),
+        `rgba(25,25,45,${al})`,
+      )
+    }
+  }
+
+  /** Ground, buildings, lawn and far lamps. Drawn once per resize. */
+  #drawStatic(): void {
+    const g = this.#bgCtx
+    this.#g = g
+    g.setTransform(this.#DPR, 0, 0, this.#DPR, 0, 0)
+    g.fillStyle = BACK
+    g.fillRect(0, 0, this.#W, this.#H)
     const gq = (
       x0: number,
       y0: number,
@@ -963,142 +1740,272 @@ export class Junction {
       y1: number,
       c: string,
     ): void => this.#gq(x0, y0, x1, y1, c)
-    gq(-1400, -104, 1400, 104, '#cfc9bb')
-    gq(-104, -1600, 104, 1000, '#cfc9bb')
-    gq(-1400, -80, 1400, 80, '#454a52')
-    gq(-80, -1600, 80, 1000, '#454a52')
-    for (const sg of [-1, 1]) {
-      const ys = sg < 0 ? [-1500, -122] : [122, 960]
-      const xs = sg < 0 ? [-1400, -122] : [122, 1400]
-      const [y0 = 0, y1 = 0] = ys
-      const [x0 = 0, x1 = 0] = xs
-      gq(-3, y0, -1, y1, '#f2c230')
-      gq(1, y0, 3, y1, '#f2c230')
-      gq(x0, -3, x1, -1, '#f2c230')
-      gq(x0, 1, x1, 3, '#f2c230')
-      for (let y = y0; y < y1 - 14; y += 34) {
-        gq(-41, y, -39, y + 16, '#e9e9e4')
-        gq(39, y, 41, y + 16, '#e9e9e4')
-      }
-      for (let x = x0; x < x1 - 14; x += 34) {
-        gq(x, -41, x + 16, -39, '#e9e9e4')
-        gq(x, 39, x + 16, 41, '#e9e9e4')
-      }
+    // Plaza behind the buildings.
+    gq(-1200, -330, 1200, -118, '#d6cebe')
+    // Lawn in soft mown stripes.
+    for (let y = 110, i = 0; y < 420; y += 34, i++)
+      gq(-1100, y, 1200, Math.min(420, y + 34), i % 2 ? '#0c8a10' : '#0d9c11')
+    gq(-1200, -118, 1200, -64, '#d8d1bf')
+    gq(-1100, 64, 1200, 110, '#d8d1bf')
+    gq(-1200, -64, 1200, 64, '#4a4f5d')
+    gq(-1200, -65, 1200, -62, '#c2b9a6')
+    gq(-1100, 62, 1200, 65, '#c2b9a6')
+    gq(-1100, 108, 1200, 111, '#c2b9a6')
+    gq(-1200, -59, 1200, -57, '#f2c230')
+    gq(-1100, 57, 1200, 59, '#f2c230')
+    for (let x = -1200; x < 1200; x += 34) {
+      if (x > -70 && x < 0) continue
+      gq(x, -21.2, x + 16, -18.8, '#f1f1ec')
+      gq(x, 18.8, x + 16, 21.2, '#f1f1ec')
     }
-    gq(-80, -119, 0, -114, '#f4f4ef')
-    gq(0, 114, 80, 119, '#f4f4ef')
-    gq(-119, 0, -114, 80, '#f4f4ef')
-    gq(114, -80, 119, 0, '#f4f4ef')
-    for (let x = -76; x < 76; x += 12) {
-      gq(x, -109, x + 7, -87, '#efefea')
-      gq(x, 87, x + 7, 109, '#efefea')
+    for (let y = -58; y < 58; y += 10) gq(-56, y, -24, y + 6, '#f6f6f1')
+    for (let x = -1200; x < 1200; x += 24) {
+      gq(x, -118, x + 1, -64, 'rgba(90,80,60,.10)')
+      gq(x, 64, x + 1, 110, 'rgba(90,80,60,.10)')
     }
-    for (let y = -76; y < 76; y += 12) {
-      gq(-109, y, -87, y + 7, '#efefea')
-      gq(87, y, 109, y + 7, '#efefea')
+    // Soft shadows of the buildings on the plaza and the pavement.
+    g.filter = 'blur(6px)'
+    for (const b of TOWERS) this.#shadow(b.x0, b.y0, b.x1, b.y1, b.h, 0.2)
+    this.#shadow(SX - 15, SY_ - 5, SX + 15, SY_ + 5, 160, 0.14)
+    g.filter = 'none'
+    this.#drawLawn()
+    const towers = [...TOWERS].sort(
+      (a, b) => yrOf((a.x0 + a.x1) / 2, a.y1) - yrOf((b.x0 + b.x1) / 2, b.y1),
+    )
+    for (const b of towers) this.#drawTower(b)
+    for (const p of FAR_LAMPS) this.#drawLamp(p)
+    this.#g = this.#main
+    this.#bgDirty = false
+  }
+
+  /** Low-poly cone shrubs, round bushes and flowers. */
+  #drawLawn(): void {
+    const g = this.#g
+    for (const [x, y, c] of FLOWERS) {
+      const b = this.#P(x, y, 0)
+      const k = this.#scaleAt(x, y, 0)
+      const top = this.#P(x, y, 5)
+      g.strokeStyle = '#0b6a10'
+      g.lineWidth = Math.max(1, 0.5 * k)
+      g.beginPath()
+      g.moveTo(b[0], b[1])
+      g.lineTo(top[0], top[1])
+      g.stroke()
+      g.fillStyle = c
+      for (let i = 0; i < 5; i++) {
+        const a = (i / 5) * Math.PI * 2
+        g.beginPath()
+        g.arc(
+          top[0] + Math.cos(a) * 1.5 * k,
+          top[1] + Math.sin(a) * 1.1 * k,
+          1.3 * k,
+          0,
+          7,
+        )
+        g.fill()
+      }
+      g.fillStyle = '#ffd34d'
+      g.beginPath()
+      g.arc(top[0], top[1], 0.9 * k, 0, 7)
+      g.fill()
+    }
+    for (const [x, y, r] of BUSHES)
+      this.#ball(x, y, 4 + r * 2, 5 + r * 3, '#2fb83a')
+    for (const [x, y, r] of CONES) {
+      const b = this.#P(x, y, 0)
+      const k = this.#scaleAt(x, y, 0)
+      const h = (9 + r * 8) * k
+      const w = (3 + r * 2) * k
+      // Shadow, then a light and a dark half for a low-poly look.
+      g.fillStyle = 'rgba(0,40,5,.3)'
+      g.beginPath()
+      g.ellipse(b[0] + w * 0.5, b[1] + w * 0.2, w * 1.2, w * 0.45, 0, 0, 7)
+      g.fill()
+      g.fillStyle = '#1aa424'
+      g.beginPath()
+      g.moveTo(b[0] - w, b[1])
+      g.lineTo(b[0], b[1] - h)
+      g.lineTo(b[0], b[1] + w * 0.25)
+      g.closePath()
+      g.fill()
+      g.fillStyle = '#0b6a10'
+      g.beginPath()
+      g.moveTo(b[0] + w, b[1])
+      g.lineTo(b[0], b[1] - h)
+      g.lineTo(b[0], b[1] + w * 0.25)
+      g.closePath()
+      g.fill()
     }
   }
 
-  #shadows(): void {
-    for (const b of SCENE.bld) this.#shadow(b.x0, b.y0, b.x1, b.y1, b.h, 0.18)
-    for (const [x, y] of SCENE.trees)
-      this.#shadow(x - 9, y - 9, x + 9, y + 9, 26, 0.15)
-    for (const p of POLES)
-      this.#shadow(p.x - 2, p.y - 2, p.x + 2, p.y + 2, 50, 0.13)
-    for (const v of this.#V) {
-      const f = this.#seg(v, 0, v.len, -v.w / 2, v.w / 2)
-      this.#shadow(f[0], f[1], f[2], f[3], v.top * 0.6, 0.2)
-    }
-  }
-
-  #rings(): void {
-    const ctx = this.#ctx
-    for (const v of this.#V) {
-      if (v.kind !== 'amb') continue
-      const f = this.#seg(v, 0, v.len, -v.w / 2, v.w / 2)
-      const cx = (f[0] + f[2]) / 2
-      const cy = (f[1] + f[3]) / 2
-      for (let k = 0; k < 2; k++) {
-        const ph = (this.clk * 1.4 + k * 0.5) % 1
-        const r = 30 + ph * 70
-        ctx.beginPath()
-        for (let i = 0; i <= 24; i++) {
-          const a = (i / 24) * Math.PI * 2
-          const p = this.#P(cx + Math.cos(a) * r, cy + Math.sin(a) * r, 0.4)
-          if (i) ctx.lineTo(p[0], p[1])
-          else ctx.moveTo(p[0], p[1])
-        }
-        ctx.strokeStyle = `rgba(${k ? '77,150,255' : '230,57,70'},${((1 - ph) * 0.55).toFixed(3)})`
-        ctx.lineWidth = 2.5
-        ctx.stroke()
-      }
-    }
-  }
-
-  #streaks(): void {
-    const ctx = this.#ctx
-    ctx.lineCap = 'round'
-    ctx.lineWidth = 2
-    for (const v of this.#V) {
-      if (v.vio !== 'speed' && v.vio !== 'school') continue
-      ctx.strokeStyle =
-        v.vio === 'speed' ? 'rgba(255,255,255,.75)' : 'rgba(255,255,255,.45)'
-      for (const c of [-7, 0, 7]) {
-        const e = v.len + (c ? 22 : 40)
-        const r1 = this.#seg(v, v.len + 4, v.len + 4, c, c)
-        const r2 = this.#seg(v, e, e, c, c)
-        const p1 = this.#P(r1[0], r1[1], 3)
-        const p2 = this.#P(r2[0], r2[1], 3)
-        ctx.beginPath()
-        ctx.moveTo(p1[0], p1[1])
-        ctx.lineTo(p2[0], p2[1])
-        ctx.stroke()
-      }
-    }
-  }
-
-  #drawBuilding(b: Building): void {
-    this.#box(b.x0, b.y0, b.x1, b.y1, 0, b.h, b.c)
-    for (let z = 12, row = 0; z < b.h - 10; z += 18, row++) {
-      for (let x = b.x0 + 10, i = 0; x < b.x1 - 14; x += 22, i++) {
-        const lit = b.lit[(row * 13 + i) % b.lit.length] ?? false
+  #drawTower(b: Tower): void {
+    this.#prism(
+      [
+        [b.x0, b.y0],
+        [b.x1, b.y0],
+        [b.x1, b.y1],
+        [b.x0, b.y1],
+      ],
+      0,
+      b.h,
+      b.c,
+      undefined,
+      true,
+    )
+    const win = (lit: number): string =>
+      lit < 3 ? '#ffd27a' : lit < 7 ? shade(b.c, 1.35) : shade(b.c, 0.68)
+    for (let z = 14, r = 0; z < b.h - 10; z += 15, r++) {
+      for (let x = b.x0 + 7, j = 0; x < b.x1 - 11; x += 16, j++) {
         const y = b.y1 + 0.2
         this.#poly(
           [
             this.#P(x, y, z),
-            this.#P(x + 12, y, z),
-            this.#P(x + 12, y, z + 9),
+            this.#P(x + 10, y, z),
+            this.#P(x + 10, y, z + 9),
             this.#P(x, y, z + 9),
           ],
-          lit ? '#ffe7a3' : 'rgba(40,55,75,.5)',
+          win((r * 7 + j * 3 + b.i * 5) % 11),
         )
       }
     }
-    if (b.h > 80)
-      this.#box(
-        b.x0 + 16,
-        b.y0 + 16,
-        b.x0 + 42,
-        b.y0 + 36,
-        b.h,
-        b.h + 10,
-        '#9aa3ad',
+    for (let z = 14, r = 0; z < b.h - 10; z += 15, r++) {
+      for (let y = b.y0 + 7, j = 0; y < b.y1 - 9; y += 16, j++) {
+        const x = b.x0 - 0.2
+        this.#poly(
+          [
+            this.#P(x, y, z),
+            this.#P(x, y + 10, z),
+            this.#P(x, y + 10, z + 9),
+            this.#P(x, y, z + 9),
+          ],
+          win((r * 5 + j * 7 + b.i * 3) % 11),
+        )
+      }
+    }
+    // Light rim on the roof and a small plant room.
+    this.#rbox(
+      b.x0 + 10,
+      b.y0 + 10,
+      b.x0 + 34,
+      b.y0 + 28,
+      b.h,
+      b.h + 8,
+      3,
+      '#d9dde6',
+    )
+  }
+
+  #drawLamp([x, y]: Pt): void {
+    const toRoad = y < 0 ? 1 : -1
+    this.#box(x - 1.2, y - 1.2, x + 1.2, y + 1.2, 0, 44, '#3d4350')
+    this.#box(
+      x - 1.2,
+      Math.min(y, y + 12 * toRoad),
+      x + 1.2,
+      Math.max(y, y + 12 * toRoad),
+      42,
+      44,
+      '#3d4350',
+    )
+    const hy = y + 12 * toRoad
+    this.#box(x - 3, hy - 3, x + 3, hy + 3, 39, 42, '#fff1a8')
+  }
+
+  #drawBench([x, y]: Pt): void {
+    this.#box(x - 10, y - 3, x + 10, y + 3, 4, 6, '#70563d')
+    this.#box(x - 10, y + 2, x + 10, y + 4, 6, 12, '#70563d')
+    this.#box(x - 9, y - 2, x - 7, y + 2, 0, 4, '#444444')
+    this.#box(x + 7, y - 2, x + 9, y + 2, 0, 4, '#444444')
+  }
+
+  #rot(lx: number, ly: number): Pt {
+    const c = Math.cos(SANG)
+    const n = Math.sin(SANG)
+    return [SX + lx * c - ly * n, SY_ + lx * n + ly * c]
+  }
+
+  /** A disc on the turned front face of the signal head. */
+  #disc(z: number, r: number, ly: number): Pt[] {
+    const pts: Pt[] = []
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2
+      const w = this.#rot(Math.cos(a) * r, ly)
+      pts.push(this.#P(w[0], w[1], z + Math.sin(a) * r))
+    }
+    return pts
+  }
+
+  #drawSignal(): void {
+    const st = this.#light.st
+    this.#box(SX - 2.5, SY_ - 2.5, SX + 2.5, SY_ + 2.5, 0, 96, '#3d4350')
+    this.#box(SX - 3.5, SY_ - 3.5, SX + 3.5, SY_ + 3.5, 0, 6, '#2a2f3a')
+    const head = (
+      hw: number,
+      y0: number,
+      y1: number,
+      z0: number,
+      z1: number,
+      col: string,
+    ): void => {
+      this.#prism(
+        [
+          this.#rot(-hw, y0),
+          this.#rot(hw, y0),
+          this.#rot(hw, y1),
+          this.#rot(-hw, y1),
+        ],
+        z0,
+        z1,
+        col,
       )
+    }
+    head(15, -5, 5, 92, 172, '#9a7b29')
+    head(16, 4.5, 5.6, 92, 172, '#7a6020')
+    head(2, -1.5, 1.5, 172, 177, '#3d4350')
+    // Round orange sign with a white up arrow on top of the head.
+    this.#poly(this.#disc(190, 12.5, 0.4), '#a63e29')
+    this.#poly(this.#disc(190, 12, 1.2), '#e8541a')
+    const arrow: [number, number][] = [
+      [-2.2, 182],
+      [2.2, 182],
+      [2.2, 191],
+      [6.4, 191],
+      [0, 199],
+      [-6.4, 191],
+      [-2.2, 191],
+    ]
+    this.#poly(
+      arrow.map(([lx, z]) => {
+        const w = this.#rot(lx, 1.4)
+        return this.#P(w[0], w[1], z)
+      }),
+      '#ffb07a',
+    )
+    const lamps: [Light, number][] = [
+      ['r', 158],
+      ['a', 132],
+      ['g', 106],
+    ]
+    for (const [k, z] of lamps) {
+      this.#poly(this.#disc(z, 11, 5.8), '#1b1f26')
+      this.#poly(
+        this.#disc(z, 9.5, 5.9),
+        k === st ? LIGHT_COL[k] : LIGHT_OFF[k],
+      )
+      if (k === st) {
+        const c = this.#rot(0, 5.9)
+        this.#glows.push([
+          this.#P(c[0], c[1], z),
+          LIGHT_COL[k],
+          56 * this.#scaleAt(c[0], c[1], z),
+        ])
+      }
+    }
   }
 
-  #drawTree([x, y]: Pt): void {
-    this.#box(x - 2, y - 2, x + 2, y + 2, 0, 10, '#7a5230')
-    this.#box(x - 9, y - 9, x + 9, y + 9, 10, 26, '#4f9d45')
-    this.#box(x - 6, y - 6, x + 6, y + 6, 26, 32, '#6cbf5c')
-  }
-
-  #drawPole(p: {x: number; y: number; d: Dir}): void {
-    const st = this.#lightOf(p.d)
-    const col = st === 'g' ? '#39e27a' : st === 'a' ? '#ffc53d' : '#ff4d4d'
-    this.#box(p.x - 1.5, p.y - 1.5, p.x + 1.5, p.y + 1.5, 0, 46, '#59626f')
-    this.#box(p.x - 4, p.y - 4, p.x + 4, p.y + 4, 46, 58, '#252a33')
-    this.#box(p.x - 3, p.y - 3, p.x + 3, p.y + 3, 58, 60, col)
-    this.#glows.push([this.#P(p.x, p.y, 60), col])
+  #seg(v: Veh, a0: number, a1: number, c0: number, c1: number): BB {
+    const L = laneY(v.lane)
+    return [v.s - a1, L + c0, v.s - a0, L + c1]
   }
 
   #vb(
@@ -1113,25 +2020,151 @@ export class Junction {
     side?: string,
   ): void {
     const r = this.#seg(v, a0, a1, c0, c1)
-    const b = this.#box(r[0], r[1], r[2], r[3], z0, z1, col, side)
-    if (!v.bb) v.bb = b
+    this.#unite(v, this.#box(r[0], r[1], r[2], r[3], z0, z1, col, side))
+  }
+
+  /** Grows the tap box of a vehicle or a walker. */
+  #unite(o: Target, b: BB): void {
+    if (!o.bb) o.bb = b
     else {
-      v.bb[0] = Math.min(v.bb[0], b[0])
-      v.bb[1] = Math.min(v.bb[1], b[1])
-      v.bb[2] = Math.max(v.bb[2], b[2])
-      v.bb[3] = Math.max(v.bb[3], b[3])
+      o.bb[0] = Math.min(o.bb[0], b[0])
+      o.bb[1] = Math.min(o.bb[1], b[1])
+      o.bb[2] = Math.max(o.bb[2], b[2])
+      o.bb[3] = Math.max(o.bb[3], b[3])
     }
   }
 
-  #wheels(v: Veh, a0: number, a1: number, w: number): void {
-    this.#vb(v, a0, a1, -w - 0.5, -w + 4, 0, 6, '#1b1f26')
-    this.#vb(v, a0, a1, w - 4, w + 0.5, 0, 6, '#1b1f26')
+  /** Rounded part of a vehicle, in vehicle units (a from the front). */
+  #vr(
+    v: Veh,
+    a0: number,
+    a1: number,
+    c0: number,
+    c1: number,
+    z0: number,
+    z1: number,
+    r: number,
+    col: string,
+    side?: string,
+    inset = 0,
+  ): void {
+    const q = this.#seg(v, a0, a1, c0, c1)
+    this.#unite(
+      v,
+      this.#rbox(q[0], q[1], q[2], q[3], z0, z1, r, col, side, inset),
+    )
+  }
+
+  /** A round wheel, standing in the x-z plane at lateral offset c. */
+  #wheel(v: Veh, a: number, c: number, r = 3.6): void {
+    const x = v.s - a
+    const y = laneY(v.lane) + c
+    const ring = (rad: number): Pt[] => {
+      const pts: Pt[] = []
+      for (let i = 0; i < 14; i++) {
+        const t = (i / 14) * Math.PI * 2
+        pts.push(this.#P(x + Math.cos(t) * rad, y, r + Math.sin(t) * rad))
+      }
+      return pts
+    }
+    const tyre = ring(r)
+    this.#poly(tyre, '#1f2329')
+    this.#poly(ring(r * 0.45), '#c9ced6')
+    let mnx = 1e9
+    let mny = 1e9
+    let mxx = -1e9
+    let mxy = -1e9
+    for (const p of tyre) {
+      mnx = Math.min(mnx, p[0])
+      mxx = Math.max(mxx, p[0])
+      mny = Math.min(mny, p[1])
+      mxy = Math.max(mxy, p[1])
+    }
+    this.#unite(v, [mnx, mny, mxx, mxy])
+  }
+
+  /**
+   * Cabin as a frustum with dark windows on each side that faces the camera.
+   * Long sides get 2 windows, the ends get 1.
+   */
+  #cabin(
+    v: Veh,
+    a0: number,
+    a1: number,
+    cw: number,
+    z0: number,
+    z1: number,
+    col: string,
+  ): void {
+    const q = this.#seg(v, a0, a1, -cw, cw)
+    const [x0, y0, x1, y1] = q
+    const B: Pt[] = [
+      [x0, y0],
+      [x1, y0],
+      [x1, y1],
+      [x0, y1],
+    ]
+    // The front (+x) slopes more, like a windscreen.
+    const T: Pt[] = [
+      [x0 + 2.5, y0 + 1.8],
+      [x1 - 5, y0 + 1.8],
+      [x1 - 5, y1 - 1.8],
+      [x0 + 2.5, y1 - 1.8],
+    ]
+    this.#unite(v, this.#solid(B, T, z0, z1, col))
+    for (let i = 0; i < 4; i++) {
+      const j = (i + 1) % 4
+      const bi = B[i] as Pt
+      const bj = B[j] as Pt
+      const ti = T[i] as Pt
+      const tj = T[j] as Pt
+      const at = (u: number, w: number): Pt => {
+        const bx = bi[0] + (bj[0] - bi[0]) * u
+        const by = bi[1] + (bj[1] - bi[1]) * u
+        const tx = ti[0] + (tj[0] - ti[0]) * u
+        const ty = ti[1] + (tj[1] - ti[1]) * u
+        return this.#P(
+          bx + (tx - bx) * w,
+          by + (ty - by) * w,
+          z0 + (z1 - z0) * w,
+        )
+      }
+      const face = [at(1, 1), at(0, 1), at(0, 0), at(1, 0)]
+      if (area(face) <= 0) continue
+      const spans: [number, number][] =
+        i % 2 === 0
+          ? [
+              [0.08, 0.47],
+              [0.53, 0.92],
+            ]
+          : [[0.1, 0.9]]
+      for (const [u0, u1] of spans)
+        this.#poly(
+          [at(u1, 0.86), at(u0, 0.86), at(u0, 0.2), at(u1, 0.2)],
+          '#2a3756',
+        )
+    }
+  }
+
+  #drawCar(v: Veh): void {
+    const w = v.w / 2
+    const n = v.len
+    // Far wheels, body, cabin, then the near wheels on top.
+    this.#wheel(v, 9, -w + 1)
+    this.#wheel(v, n - 9, -w + 1)
+    this.#vr(v, 0, n, -w, w, 2.5, 9.5, 5, v.col, undefined, 0.8)
+    this.#vb(v, -0.4, 1.2, -w + 2, -w + 5.5, 6, 8.4, '#fff4c4')
+    this.#vb(v, -0.4, 1.2, w - 5.5, w - 2, 6, 8.4, '#fff4c4')
+    this.#vb(v, n - 1.2, n + 0.4, -w + 2, -w + 5.5, 6, 8.4, '#ff3341')
+    this.#vb(v, n - 1.2, n + 0.4, w - 5.5, w - 2, 6, 8.4, '#ff3341')
+    this.#cabin(v, 12, 37, w - 1.2, 9.5, 19, '#f7f7f4')
+    this.#wheel(v, 9, w - 1)
+    this.#wheel(v, n - 9, w - 1)
   }
 
   #drawV(v: Veh): void {
     v.bb = null
     const w = v.w / 2
-    const back = v.d === 'S'
     const vb = (
       a0: number,
       a1: number,
@@ -1142,61 +2175,19 @@ export class Junction {
       col: string,
       side?: string,
     ): void => this.#vb(v, a0, a1, c0, c1, z0, z1, col, side)
-    if (v.kind === 'car') {
-      this.#wheels(v, 7, 13, w)
-      this.#wheels(v, v.len - 13, v.len - 7, w)
-      vb(0, v.len, -w, w, 4, 12, v.col)
-      vb(12, 30, -w + 2, w - 2, 12, 20, v.col, '#26313d')
-    } else if (v.kind === 'bike') {
-      vb(3, 8, -1.5, 1.5, 0, 7, '#1b1f26')
-      vb(v.len - 8, v.len - 3, -1.5, 1.5, 0, 7, '#1b1f26')
-      vb(4, v.len - 4, -3, 3, 5, 10, v.col)
-      const rider = (): void => {
-        vb(8, 15, -4, 4, 10, 19, '#33415c')
-        vb(
-          8.5,
-          14.5,
-          -3.5,
-          3.5,
-          19,
-          26,
-          v.bare ? SKIN : pick(HELM, (v.id % 3) / 3),
-        )
-      }
-      const pillion = (): void => {
-        if (!v.pil) return
-        vb(15, 21, -4, 4, 10, 18, '#6b4f7a')
-        vb(15.5, 20.5, -3.3, 3.3, 18, 24, v.pil === 2 ? SKIN : '#ffffff')
-      }
-      if (back) {
-        pillion()
-        rider()
-      } else {
-        rider()
-        pillion()
-      }
-    } else if (v.kind === 'truck') {
-      this.#wheels(v, 6, 14, w)
-      this.#wheels(v, 30, 38, w)
-      this.#wheels(v, v.len - 14, v.len - 6, w)
-      const cab = (): void => {
-        vb(0, 18, -w, w, 4, 24, '#e76f51')
-        vb(1, 7, -w + 2, w - 2, 14, 22, '#26313d', '#26313d')
-      }
-      const cargo = (): void => vb(20, v.len, -w, w, 4, 30, '#dcdde0')
-      if (back) {
-        cargo()
-        cab()
-      } else {
-        cab()
-        cargo()
-      }
+    if (v.kind === 'car') this.#drawCar(v)
+    else if (v.kind === 'bike') this.#drawScooter(v)
+    else if (v.kind === 'truck') {
+      for (const a of [9, 34, v.len - 9]) this.#wheel(v, a, -w + 1, 4.2)
+      this.#vr(v, 0, 19, -w, w, 3, 24, 4, '#ff7a21', undefined, 1)
+      this.#vr(v, 21, v.len, -w, w, 4, 30, 3, '#f3f4f6', undefined, 0.6)
+      vb(21, v.len, -w - 0.2, w + 0.2, 16, 20, '#2f6fe0')
+      for (const a of [9, 34, v.len - 9]) this.#wheel(v, a, w - 1, 4.2)
     } else {
-      this.#wheels(v, 7, 14, w)
-      this.#wheels(v, v.len - 14, v.len - 7, w)
-      vb(0, v.len, -w, w, 4, 13, '#f4f4f1')
-      vb(0, v.len, -w, w, 13, 16, '#e63946')
-      vb(0, v.len, -w, w, 16, 26, '#f4f4f1')
+      this.#wheel(v, 10, -w + 1)
+      this.#wheel(v, v.len - 10, -w + 1)
+      this.#vr(v, 0, v.len, -w, w, 3, 26, 4, '#f4f4f1', undefined, 0.6)
+      vb(0, v.len, -w - 0.2, w + 0.2, 13, 16, '#e63946')
       const on = Math.floor(this.clk * 6) % 2 === 0
       vb(8, 14, -w + 3, 0, 26, 29, on ? '#ff3b3b' : '#4d96ff')
       vb(8, 14, 0, w - 3, 26, 29, on ? '#4d96ff' : '#ff3b3b')
@@ -1204,97 +2195,699 @@ export class Junction {
       const r2 = this.#seg(v, 30.5, 35.5, -7, 7)
       this.#gq(r1[0], r1[1], r1[2], r1[3], '#e63946', 26.1)
       this.#gq(r2[0], r2[1], r2[2], r2[3], '#e63946', 26.1)
+      this.#wheel(v, 10, w - 1)
+      this.#wheel(v, v.len - 10, w - 1)
     }
     if (v.fined) {
-      const z = v.top + 6 + Math.sin(this.clk * 8) * 1.5
-      vb(v.len / 2 - 6, v.len / 2 + 6, -5, 5, z, z + 3, '#ff3b30')
+      const z = v.top + 7 + Math.sin(this.clk * 8) * 1.5
+      this.#vr(v, v.len / 2 - 5, v.len / 2 + 5, -5, 5, z, z + 3, 2, '#ff3b30')
     }
   }
 
+  /**
+   * A classic step-through scooter, side on: a low floorboard, a rounded
+   * rear body under a long seat, a leg shield that leans back to the
+   * handlebar, a front fender, a headlight and two mirrors.
+   * The rider is a Snoovatar, or our own rider when there is none.
+   * A bare head is the helmet violation.
+   */
+  #drawScooter(v: Veh): void {
+    const n = v.len
+    const L = laneY(v.lane)
+    const vr = (
+      a0: number,
+      a1: number,
+      c0: number,
+      c1: number,
+      z0: number,
+      z1: number,
+      r: number,
+      col: string,
+      inset = 0,
+    ): void => this.#vr(v, a0, a1, c0, c1, z0, z1, r, col, undefined, inset)
+    /** A part whose top is moved along the scooter by lean (a units). */
+    const lean = (
+      a0: number,
+      a1: number,
+      cw0: number,
+      cw1: number,
+      z0: number,
+      z1: number,
+      d: number,
+      col: string,
+    ): void => {
+      const B = rrect(v.s - a1, L - cw0, v.s - a0, L + cw0, 2)
+      const T = rrect(v.s - a1 - d, L - cw1, v.s - a0 - d, L + cw1, 1.5)
+      this.#unite(v, this.#solid(B, T, z0, z1, col))
+    }
+    const [body, seat] = SCOOTERS[v.id % SCOOTERS.length] ?? [
+      '#f4f4f2',
+      '#e2403a',
+    ]
+    const dark = '#3a3f4a'
+    // Wheels: two discs each, so the tyres look thick from behind.
+    for (const c of [-1.3, 1.3]) {
+      this.#wheel(v, 6.5, c, 4.4)
+      this.#wheel(v, n - 7, c, 4.4)
+    }
+    // Front: fender, leg shield, steering column, handlebar, lights.
+    vr(3, 10.5, -2.4, 2.4, 7.2, 9.6, 2, body, 0.4)
+    lean(9, 12.5, 5, 3.6, 5, 18.5, 2.5, body)
+    vr(11.6, 13.4, -1.2, 1.2, 18, 22.5, 0.8, dark)
+    vr(11.2, 13.6, -2.4, 2.4, 21.5, 24.3, 1.2, body)
+    vr(11.8, 13, -7.4, 7.4, 22.6, 23.7, 0.5, dark)
+    vr(11.6, 13.2, -8.6, -6.6, 22.4, 23.9, 0.7, '#1f2329')
+    vr(11.6, 13.2, 6.6, 8.6, 22.4, 23.9, 0.7, '#1f2329')
+    for (const c of [-5.6, 5.6]) {
+      vr(12.2, 12.8, c - 0.3, c + 0.3, 23.5, 27, 0.2, dark)
+      this.#unite(v, this.#ball(v.s - 12.5, L + c, 27.4, 1.2, '#c9ced6'))
+    }
+    this.#unite(v, this.#ball(v.s - 10.9, L, 22.9, 1.6, '#fff4c4'))
+    // Floorboard with a dark rubber mat.
+    vr(11, 21, -4.2, 4.2, 4.2, 6.2, 1.5, '#d5d8de')
+    vr(12.5, 20, -3.4, 3.4, 6.2, 6.6, 1, '#4a4f5d')
+    // Rear body: high off the road so the rear wheel shows, round, and
+    // sloping down at the tail.
+    vr(19, 24, -3.4, 3.4, 5, 8, 1.5, '#d5d8de')
+    {
+      const B = rrect(v.s - (n - 0.5), L - 4.6, v.s - 19, L + 4.6, 4.2)
+      const T = rrect(v.s - (n - 4), L - 3.4, v.s - 20.5, L + 3.4, 3)
+      this.#unite(v, this.#solid(B, T, 7.5, 13, body, undefined, true))
+    }
+    // Tail light and number plate.
+    this.#vb(v, n - 1, n + 0.1, -1.8, 1.8, 10, 11.6, '#ff3341')
+    this.#vb(v, n - 0.8, n + 0.1, -1.5, 1.5, 7.6, 9.6, '#f2f2ea')
+    // Long seat, a little wider than the top of the body.
+    vr(19.5, n - 4, -3.9, 3.9, 12.8, 15.2, 2.6, seat, 0.8)
+    v.top = 30
+    if (v.av === undefined || v.av === null) v.av = this.#pickAvatar(v.id)
+    if (v.av) {
+      this.#avatarRider(v, v.av)
+      return
+    }
+    // Our own rider: legs on the floorboard, hands on the handlebar.
+    const jacket = pick(PC, ((v.id * 7) % 10) / 10)
+    const jeans = pick(JEANS, ((v.id * 3) % 10) / 10)
+    vr(14, 22.5, -5.4, -3.4, 20.5, 22.6, 1, jacket)
+    vr(14.5, 17, -3.6, 3.6, 6.6, 14.5, 1.2, jeans)
+    vr(15, 24, -3.8, 3.8, 14, 17.5, 1.6, jeans)
+    vr(20.5, 27, -4.8, 4.8, 15.5, 26, 2.6, jacket, 0.8)
+    vr(14, 22.5, 3.4, 5.4, 20.5, 22.6, 1, jacket)
+    const hair = pick(HAIR, ((v.id * 3) % 10) / 10)
+    const helmet = v.bare ? null : pick(HELM, ((v.id * 5) % 10) / 10)
+    this.#unite(v, this.#head(v.s - 23.5, L, 30, 4.1, 1, 0, helmet, hair))
+  }
+
+  /**
+   * A Snoovatar sits on the scooter, upright like a standing card. A rider
+   * who keeps the rule gets a helmet dome over the avatar's head.
+   */
+  #avatarRider(v: Veh, av: Avatar): void {
+    const x = v.s - 23.5
+    const y = laneY(v.lane)
+    const b = this.#P(x, y, AV.seat)
+    const t = this.#P(x, y, AV.seat + AV.h)
+    const h = b[1] - t[1]
+    const w = h * av.ar
+    const x0 = b[0] - w / 2
+    const g = this.#g
+    g.drawImage(av.spr, x0, t[1], w, h)
+    this.#unite(v, [x0, t[1], x0 + w, b[1]])
+    v.top = AV.seat + AV.h
+    if (v.bare) return
+    const col = pick(HELM, ((v.id * 5) % 10) / 10)
+    const cx = x0 + w * av.helm.x
+    const cy = t[1] + h * av.helm.y
+    const rx = w * av.helm.rx
+    const ry = h * av.helm.ry
+    const gr = g.createRadialGradient(
+      cx - rx * 0.35,
+      cy - ry * 0.7,
+      rx * 0.08,
+      cx,
+      cy - ry * 0.3,
+      rx * 1.1,
+    )
+    gr.addColorStop(0, shade(col, 1.3))
+    gr.addColorStop(0.55, col)
+    gr.addColorStop(1, shade(col, 0.62))
+    g.fillStyle = gr
+    g.beginPath()
+    g.ellipse(cx, cy, rx, ry, 0, Math.PI, Math.PI * 2)
+    g.closePath()
+    g.fill()
+    // Rim and a shine, so the helmet is easy to see.
+    g.fillStyle = shade(col, 0.55)
+    g.beginPath()
+    g.ellipse(cx, cy, rx * 1.02, ry * 0.12, 0, 0, Math.PI * 2)
+    g.fill()
+    g.strokeStyle = 'rgba(255,255,255,.7)'
+    g.lineWidth = Math.max(1, w * 0.03)
+    g.lineCap = 'round'
+    g.beginPath()
+    g.ellipse(cx, cy, rx * 0.68, ry * 0.68, 0, Math.PI * 1.2, Math.PI * 1.45)
+    g.stroke()
+  }
+
+  /** Where a walker's dog is: 11 units ahead, a little to the side. */
+  #dogAt(p: Ped): Pt {
+    const fx = Math.sign(p.vx) || 1
+    const side = p.y > 0 ? 3 : -3
+    return [p.x + fx * 11, p.y + side]
+  }
+
+  /** A walker or a zebra crosser. */
   #drawPed(p: Ped): void {
-    this.#box(p.x - 3, p.y - 3, p.x + 3, p.y + 3, 0, 11, p.c)
-    this.#box(p.x - 2.2, p.y - 2.2, p.x + 2.2, p.y + 2.2, 11, 15, SKIN)
+    p.bb = null
+    const fx = p.cross ? 0 : Math.sign(p.vx) || 1
+    const fy = p.cross ? Math.sign(p.vy) || 1 : 0
+    const sw = Math.sin(this.clk * 8 + p.ph) * 2.2
+    // Throwing arm: on the side the litter flies to (lawn or buildings).
+    const throwing = p.thr >= 0 && this.clk - p.thr < 0.7
+    const toward = p.y > 0 ? 1 : -1
+    const throwSide = throwing ? Math.sign(fx * toward) || 1 : 0
+    if (!p.dog) {
+      this.#person(p, p.x, p.y, fx, fy, p.lk, sw, false, throwSide, null)
+    } else {
+      const [dx, dy] = this.#dogAt(p)
+      // The dog is drawn first when it is farther from the camera.
+      const dogFirst = yrOf(dx, dy) < yrOf(p.x, p.y)
+      if (dogFirst) this.#dog(dx, dy, fx)
+      const hand = this.#person(p, p.x, p.y, fx, fy, p.lk, sw, false, 0, dy)
+      if (!dogFirst) this.#dog(dx, dy, fx)
+      this.#leash(hand, [dx + fx * 2.6, dy, 6.6])
+    }
+    if (p.fined) {
+      const z = 34 + Math.sin(this.clk * 8) * 1.5
+      this.#unite(
+        p,
+        this.#rbox(
+          p.x - 3,
+          p.y - 3,
+          p.x + 3,
+          p.y + 3,
+          z,
+          z + 3,
+          1.5,
+          '#ff3b30',
+        ),
+      )
+    }
+  }
+
+  /**
+   * One person from the pedestrian sheet. (fx, fy) is the way they face.
+   * sit: sits on a bench (hips at seat height, legs forward).
+   * throwSide: the arm held out after a throw (+1 left, -1 right, 0 none).
+   * leashY: for a dog walker, the y of the dog. The hand on that side
+   * reaches forward. Returns the world point of that hand.
+   */
+  #person(
+    o: Target,
+    x: number,
+    y: number,
+    fx: number,
+    fy: number,
+    lk: Look,
+    sw: number,
+    sit: boolean,
+    throwSide: number,
+    leashY: number | null,
+  ): [number, number, number] {
+    const lx = -fy
+    const ly = fx
+    const wx = (a: number, c: number): number => x + fx * a + lx * c
+    const wy = (a: number, c: number): number => y + fy * a + ly * c
+    /** A rounded part: a along the facing, c to the left, z up. */
+    const part = (
+      a0: number,
+      a1: number,
+      c0: number,
+      c1: number,
+      z0: number,
+      z1: number,
+      r: number,
+      col: string,
+      inset = 0,
+    ): void => {
+      const xa = wx(a0, c0)
+      const xb = wx(a1, c1)
+      const ya = wy(a0, c0)
+      const yb = wy(a1, c1)
+      this.#unite(
+        o,
+        this.#rbox(
+          Math.min(xa, xb),
+          Math.min(ya, yb),
+          Math.max(xa, xb),
+          Math.max(ya, yb),
+          z0,
+          z1,
+          r,
+          col,
+          undefined,
+          inset,
+        ),
+      )
+    }
+    const ball = (a: number, c: number, z: number, r: number, col: string) =>
+      this.#unite(o, this.#ball(wx(a, c), wy(a, c), z, r, col))
+    // Which sides face the camera.
+    const front = yrOf(fx, fy) > 0
+    const near = yrOf(lx, ly) > 0 ? 1 : -1
+    const far = -near
+    const dz = sit ? -3.6 : 0
+    const hz = 19.4 + dz
+    const leashSide = leashY === null ? 0 : Math.sign((leashY - y) * ly) || near
+    let hand: [number, number, number] = [x, y, 11]
+
+    const leg = (side: number, s: number): void => {
+      if (sit) {
+        part(4, 8.4, side * 0.3, side * 2.7, 0, 0.8, 0.6, SOLE)
+        part(4.2, 8, side * 0.4, side * 2.6, 0.7, 2.3, 0.9, lk.shoes)
+        part(4, 6.4, side * 0.6, side * 2.5, 1.8, 8.4, 1, lk.pants)
+        part(-1, 6, side * 0.5, side * 2.6, 6.2, 8.8, 1.1, lk.pants)
+        return
+      }
+      part(-1.6 + s, 2.8 + s, side * 0.3, side * 2.7, 0, 0.8, 0.6, SOLE)
+      part(-1.4 + s, 2.5 + s, side * 0.4, side * 2.6, 0.7, 2.3, 0.9, lk.shoes)
+      part(-1.25 + s, 1.25 + s, side * 0.5, side * 2.5, 2, 10.6, 1, lk.pants)
+    }
+    const arm = (side: number, s: number): void => {
+      if (side === throwSide) {
+        part(-1, 1, side * 3.1, side * 9.4, 16.4, 18.9, 1.1, lk.c)
+        ball(0, side * 10.1, 17.6, 1.25, lk.skin)
+        return
+      }
+      if (side === leashSide) {
+        part(-0.6, 5.4, side * 3.2, side * 5, 13.4, 16, 1, lk.c)
+        ball(6, side * 4.1, 14.6, 1.25, lk.skin)
+        hand = [wx(6.6, side * 4.1), wy(6.6, side * 4.1), 14.4]
+        return
+      }
+      if (sit) {
+        part(-1, 3.4, side * 3.2, side * 5, 9.6, 15.8, 1, lk.c)
+        ball(3.8, side * 4.1, 9.6, 1.25, lk.skin)
+        return
+      }
+      part(-1.2 + s, 1.2 + s, side * 3.2, side * 5.1, 11.6, 19.4, 1, lk.c)
+      ball(s * 1.2, side * 4.15, 10.9, 1.25, lk.skin)
+    }
+    const bag = (): void => {
+      if (!lk.bag) return
+      part(-4.8, -2, -2.9, 2.9, 11.6 + dz, 19.4 + dz, 1.6, lk.bag, 0.3)
+      part(-5.4, -4.5, -1.9, 1.9, 12.6 + dz, 16.2 + dz, 1, tone(lk.bag, 0.86))
+    }
+    const hoodBack = (): void => {
+      if (lk.top === 'hoodie')
+        part(-3.3, -0.8, -2.8, 2.8, 17.6 + dz, 21 + dz, 1.3, tone(lk.c, 0.9))
+    }
+    /** Details on the chest, seen only from the front. */
+    const chest = (): void => {
+      if (lk.top === 'jacket')
+        part(2.05, 2.5, -1.3, 1.3, 10.6 + dz, 19.3 + dz, 0.4, TEE)
+      if (lk.top === 'hoodie' || lk.top === 'hood') {
+        part(2.05, 2.5, -1.9, 1.9, 11.2 + dz, 14.2 + dz, 0.6, tone(lk.c, 0.86))
+        for (const c of [-0.7, 0.7])
+          part(2.2, 2.55, c - 0.18, c + 0.18, 15.6 + dz, 18.9 + dz, 0.1, TEE)
+      }
+      if (lk.bag)
+        for (const c of [-2.15, 2.15])
+          part(
+            2.05,
+            2.45,
+            c - 0.45,
+            c + 0.45,
+            13.6 + dz,
+            19.5 + dz,
+            0.2,
+            tone(lk.bag, 0.8),
+          )
+    }
+    /** Hair behind the head: drawn before the head when we see the face. */
+    /** Head parts: sizes are scaled by HEAD, z is measured from hz. */
+    const hpart = (
+      a0: number,
+      a1: number,
+      c0: number,
+      c1: number,
+      z0: number,
+      z1: number,
+      r: number,
+      col: string,
+    ): void =>
+      part(
+        a0 * HEAD,
+        a1 * HEAD,
+        c0 * HEAD,
+        c1 * HEAD,
+        hz + z0 * HEAD,
+        hz + z1 * HEAD,
+        r * HEAD,
+        col,
+      )
+    const hball = (a: number, c: number, z: number, r: number, col: string) =>
+      ball(a * HEAD, c * HEAD, hz + z * HEAD, r * HEAD, col)
+    const hairBack = (): void => {
+      if (!lk.hair) return
+      if (lk.hair === 'curly') {
+        for (const c of [-2.6, 0, 2.6])
+          for (const z of [3.8, 6.2]) hball(-3.4, c, z, 1.7, lk.hc)
+        return
+      }
+      hpart(-4.05, -1.6, -3.95, 3.95, 2.2, 8, 2.2, lk.hc)
+      if (lk.hair === 'pony') {
+        hpart(-6.1, -3.7, -1.2, 1.2, 2.2, 6.6, 1.1, lk.hc)
+        hball(-4.1, 0, 6.6, 0.95, '#e2403a')
+      }
+    }
+    /** Hair on top of the head: always drawn after the head. */
+    const hairTop = (): void => {
+      if (!lk.hair) return
+      if (lk.hair === 'curly') {
+        for (const a of [-2.6, -0.6, 1.4])
+          for (const c of [-2.5, -0.8, 0.8, 2.5]) hball(a, c, 7.5, 1.6, lk.hc)
+        return
+      }
+      hpart(-4.05, 2.7, -4, 4, 5.6, 8.5, 2.9, lk.hc)
+      if (lk.hair === 'bun') hball(-2.3, 0, 9.4, 2.1, lk.hc)
+    }
+    const head = (): void => {
+      if (lk.top === 'hood') {
+        hpart(-4, 4, -4, 4, -0.3, 8.6, 3.1, lk.c)
+        if (front) hpart(3.3, 4.15, -2.6, 2.6, 0.9, 6, 1.6, lk.skin)
+        return
+      }
+      part(-0.9, 0.9, -0.9, 0.9, hz - 1, hz + 0.6, 0.5, lk.skin)
+      hpart(-3.75, 3.75, -3.75, 3.75, 0, 7.8, 2.9, lk.skin)
+    }
+    /** Dot eyes, short brows and a small mouth, like the sheet. */
+    const face = (): void => {
+      if (!front) return
+      const g = this.#g
+      const fa = (lk.top === 'hood' ? 4.2 : 3.78) * HEAD
+      const fp = (c: number, z: number): Pt =>
+        this.#P(wx(fa, c * HEAD), wy(fa, c * HEAD), hz + z * HEAD)
+      const k = this.#scaleAt(x, y, hz + 4) * HEAD
+      for (const c of [-1.35, 1.35]) {
+        const e = fp(c, 3.9)
+        g.fillStyle = '#2a2320'
+        g.beginPath()
+        g.ellipse(e[0], e[1], 0.55 * k, 0.72 * k, 0, 0, 7)
+        g.fill()
+        if (lk.hair) {
+          const b0 = fp(c - 0.6, 5.3)
+          const b1 = fp(c + 0.6, 5.3)
+          g.strokeStyle = tone(lk.hc, 0.8)
+          g.lineWidth = Math.max(1, 0.35 * k)
+          g.lineCap = 'round'
+          g.beginPath()
+          g.moveTo(b0[0], b0[1])
+          g.lineTo(b1[0], b1[1])
+          g.stroke()
+        }
+      }
+      const m0 = fp(-0.6, 2)
+      const m1 = fp(0.6, 2)
+      g.strokeStyle = '#7a3a2a'
+      g.lineWidth = Math.max(1, 0.3 * k)
+      g.beginPath()
+      g.moveTo(m0[0], m0[1])
+      g.quadraticCurveTo(
+        (m0[0] + m1[0]) / 2,
+        (m0[1] + m1[1]) / 2 + 0.4 * k,
+        m1[0],
+        m1[1],
+      )
+      g.stroke()
+    }
+
+    // Far limbs first. A sitter's legs are in front of the body.
+    arm(far, far * sw)
+    if (!sit || !front) {
+      leg(far, far * -sw)
+      leg(near, near * -sw)
+    }
+    if (front) {
+      bag()
+      hoodBack()
+    }
+    part(-2.3, 2.3, -3.4, 3.4, 10 + dz, 19.6 + dz, 2, lk.c, 0.4)
+    if (front) chest()
+    else {
+      bag()
+      hoodBack()
+    }
+    if (lk.bag)
+      for (const c of [-2.15, 2.15])
+        part(
+          -2.4,
+          2.4,
+          c - 0.45,
+          c + 0.45,
+          19.2 + dz,
+          19.9 + dz,
+          0.3,
+          tone(lk.bag, 0.8),
+        )
+    if (sit && front) {
+      leg(far, 0)
+      leg(near, 0)
+    }
+    arm(near, near * sw)
+    if (front) {
+      hairBack()
+      head()
+    } else {
+      head()
+      hairBack()
+    }
+    hairTop()
+    face()
+    return hand
+  }
+
+  /** A small tan dog, walking the way fx points. */
+  #dog(x: number, y: number, fx: number): void {
+    const bob = Math.abs(Math.sin(this.clk * 10)) * 0.5
+    const box = (
+      a0: number,
+      a1: number,
+      c0: number,
+      c1: number,
+      z0: number,
+      z1: number,
+      r: number,
+      col: string,
+    ): void => {
+      const xa = x + fx * a0
+      const xb = x + fx * a1
+      this.#rbox(
+        Math.min(xa, xb),
+        y + c0,
+        Math.max(xa, xb),
+        y + c1,
+        z0,
+        z1,
+        r,
+        col,
+      )
+    }
+    const fur = '#d9a66a'
+    const dark = '#b5824a'
+    const leg = Math.sin(this.clk * 10) * 0.8
+    for (const [a, c] of [
+      [-2.4, -1.4],
+      [2.2, -1.4],
+    ] as const)
+      box(a - 0.6 + leg, a + 0.6 + leg, c - 0.5, c + 0.5, 0, 3.2, 0.4, dark)
+    box(-3.6, 3.2, -1.9, 1.9, 2.6 + bob, 6.2 + bob, 1.6, fur)
+    for (const [a, c] of [
+      [-2.4, 1.4],
+      [2.2, 1.4],
+    ] as const)
+      box(a - 0.6 - leg, a + 0.6 - leg, c - 0.5, c + 0.5, 0, 3.2, 0.4, dark)
+    box(-4.4, -3.2, -0.5, 0.5, 5.4 + bob, 8.2 + bob, 0.4, fur)
+    box(2.2, 2.9, -1.6, 1.6, 4.8 + bob, 6.8 + bob, 0.4, '#3f6ad8')
+    box(2.4, 5.8, -2, 2, 4.8 + bob, 8.8 + bob, 1.4, fur)
+    box(5.4, 7, -1, 1, 5 + bob, 6.8 + bob, 0.6, '#ecc792')
+    this.#ball(x + fx * 7, y, 6.4 + bob, 0.55, '#2a2320')
+    for (const c of [-1.5, 1.5])
+      box(2.8, 4.2, c - 0.6, c + 0.6, 8.4 + bob, 10 + bob, 0.4, dark)
+  }
+
+  /** A leash with a soft sag, from the hand to the dog's collar. */
+  #leash(
+    h: readonly [number, number, number],
+    d: readonly [number, number, number],
+  ): void {
+    const g = this.#g
+    const a = this.#P(h[0], h[1], h[2])
+    const b = this.#P(d[0], d[1], d[2])
+    const m = this.#P(
+      (h[0] + d[0]) / 2,
+      (h[1] + d[1]) / 2,
+      (h[2] + d[2]) / 2 - 3,
+    )
+    g.strokeStyle = '#2b2f3a'
+    g.lineWidth = Math.max(1, 0.5 * this.#scaleAt(d[0], d[1], d[2]))
+    g.lineCap = 'round'
+    g.beginPath()
+    g.moveTo(a[0], a[1])
+    g.quadraticCurveTo(m[0], m[1], b[0], b[1])
+    g.stroke()
+  }
+
+  #drawLitter(l: Litter): void {
+    const a = l.landed && l.t > 7.5 ? Math.max(0, 1 - (l.t - 7.5) / 1.5) : 1
+    this.#g.globalAlpha = a
+    const r = 3
+    this.#box(l.x - r, l.y - r, l.x + r, l.y + r, l.z, l.z + 4, l.c)
+    this.#g.globalAlpha = 1
+  }
+
+  /** White dots behind litter in the air, so the throw is easy to see. */
+  #drawTrails(): void {
+    const g = this.#main
+    for (const l of this.#litter) {
+      const n = l.trail.length
+      l.trail.forEach(([x, y, z], i) => {
+        const p = this.#P(x, y, z + 1.6)
+        const k = this.#scaleAt(x, y, z)
+        g.globalAlpha = ((i + 1) / n) * 0.85
+        g.fillStyle = '#ffffff'
+        g.beginPath()
+        g.arc(p[0], p[1], (0.8 + (i / n) * 1.4) * k, 0, 7)
+        g.fill()
+      })
+    }
+    g.globalAlpha = 1
+  }
+
+  #rings(): void {
+    const g = this.#main
+    for (const v of this.#V) {
+      if (v.kind !== 'amb') continue
+      const cx = v.s - v.len / 2
+      const cy = laneY(v.lane)
+      for (let k = 0; k < 2; k++) {
+        const ph = (this.clk * 1.4 + k * 0.5) % 1
+        const r = 30 + ph * 70
+        g.beginPath()
+        for (let i = 0; i <= 28; i++) {
+          const a = (i / 28) * Math.PI * 2
+          const p = this.#P(
+            cx + Math.cos(a) * r,
+            cy + Math.sin(a) * r * 0.6,
+            0.4,
+          )
+          if (i) g.lineTo(p[0], p[1])
+          else g.moveTo(p[0], p[1])
+        }
+        g.strokeStyle = `rgba(${k ? '77,150,255' : '230,57,70'},${((1 - ph) * 0.6).toFixed(3)})`
+        g.lineWidth = 2.5
+        g.stroke()
+      }
+    }
+  }
+
+  #streaks(): void {
+    const g = this.#main
+    g.lineCap = 'round'
+    g.lineWidth = 2
+    for (const v of this.#V) {
+      if (v.vio !== 'speed' && v.vio !== 'school') continue
+      g.strokeStyle =
+        v.vio === 'speed' ? 'rgba(255,255,255,.8)' : 'rgba(255,255,255,.5)'
+      const L = laneY(v.lane)
+      for (const c of [-7, 0, 7]) {
+        const a = this.#P(v.s - v.len - 4, L + c, 3)
+        const b = this.#P(v.s - v.len - (c ? 24 : 42), L + c, 3)
+        g.beginPath()
+        g.moveTo(a[0], a[1])
+        g.lineTo(b[0], b[1])
+        g.stroke()
+      }
+    }
   }
 
   #drawGlows(): void {
-    const ctx = this.#ctx
-    for (const [p, c] of this.#glows) {
-      const r = 14 * this.#K
-      const g = ctx.createRadialGradient(p[0], p[1], 0, p[0], p[1], r)
-      g.addColorStop(0, c)
-      g.addColorStop(1, 'rgba(0,0,0,0)')
-      ctx.globalAlpha = 0.55
-      ctx.fillStyle = g
-      ctx.beginPath()
-      ctx.arc(p[0], p[1], r, 0, 7)
-      ctx.fill()
+    const g = this.#main
+    for (const [p, c, r] of this.#glows) {
+      const grad = g.createRadialGradient(p[0], p[1], 0, p[0], p[1], r)
+      grad.addColorStop(0, c)
+      grad.addColorStop(1, 'rgba(0,0,0,0)')
+      g.globalAlpha = 0.65
+      g.fillStyle = grad
+      g.beginPath()
+      g.arc(p[0], p[1], r, 0, 7)
+      g.fill()
     }
-    ctx.globalAlpha = 1
+    g.globalAlpha = 1
   }
 
   #drawStamps(dt: number): void {
-    const ctx = this.#ctx
+    const g = this.#main
     for (const s of this.#stamps) s.t += dt
     this.#stamps = this.#stamps.filter(s => s.t < 1.3)
     for (const s of this.#stamps) {
-      const b = s.v.bb
+      const b = s.o.bb
       if (!b) continue
       const k = Math.min(1, s.t / 0.14)
       const sc = 1 + (1 - k) * 1.2
       const a = s.t > 1 ? 1 - (s.t - 1) / 0.3 : 1
-      ctx.save()
-      ctx.globalAlpha = Math.max(0, a)
-      ctx.translate((b[0] + b[2]) / 2, b[1] - 16)
-      ctx.rotate(-0.18)
-      ctx.scale(sc, sc)
-      ctx.fillStyle = '#fff'
-      ctx.strokeStyle = s.c
-      ctx.lineWidth = 3
-      ctx.beginPath()
-      ctx.rect(-38, -13, 76, 26)
-      ctx.fill()
-      ctx.stroke()
-      ctx.fillStyle = s.c
-      ctx.font = '800 16px Helvetica, Arial, sans-serif'
-      ctx.textAlign = 'center'
-      ctx.textBaseline = 'middle'
-      ctx.fillText(s.txt, 0, 1)
-      ctx.restore()
+      g.save()
+      g.globalAlpha = Math.max(0, a)
+      g.translate((b[0] + b[2]) / 2, b[1] - 16)
+      g.rotate(-0.18)
+      g.scale(sc, sc)
+      g.fillStyle = '#fff'
+      g.strokeStyle = s.c
+      g.lineWidth = 3
+      g.beginPath()
+      g.rect(-38, -13, 76, 26)
+      g.fill()
+      g.stroke()
+      g.fillStyle = s.c
+      g.font = '800 16px Helvetica, Arial, sans-serif'
+      g.textAlign = 'center'
+      g.textBaseline = 'middle'
+      g.fillText(s.txt, 0, 1)
+      g.restore()
     }
   }
 
   #drawFloats(dt: number): void {
-    const ctx = this.#ctx
+    const g = this.#main
     for (const f of this.#floats) f.t += dt
     this.#floats = this.#floats.filter(f => f.t < 1.2)
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'middle'
-    ctx.lineJoin = 'round'
+    g.textAlign = 'center'
+    g.textBaseline = 'middle'
+    g.lineJoin = 'round'
     for (const f of this.#floats) {
       const y = f.y - f.t * 46
-      ctx.globalAlpha = Math.max(0, 1 - f.t / 1.2)
-      ctx.font = `800 ${f.big ? 24 : 19}px Helvetica, Arial, sans-serif`
-      ctx.lineWidth = 4
-      ctx.strokeStyle = 'rgba(15,20,28,.85)'
-      ctx.strokeText(f.txt, f.x, y)
-      ctx.fillStyle = f.c
-      ctx.fillText(f.txt, f.x, y)
+      g.globalAlpha = Math.max(0, 1 - f.t / 1.2)
+      g.font = `800 ${f.big ? 24 : 19}px Helvetica, Arial, sans-serif`
+      g.lineWidth = 4
+      g.strokeStyle = 'rgba(15,20,28,.85)'
+      g.strokeText(f.txt, f.x, y)
+      g.fillStyle = f.c
+      g.fillText(f.txt, f.x, y)
       if (f.sub) {
-        ctx.font = '700 13px Helvetica, Arial, sans-serif'
-        ctx.strokeText(f.sub, f.x, y + 19)
-        ctx.fillStyle = '#fff'
-        ctx.fillText(f.sub, f.x, y + 19)
+        g.font = '700 13px Helvetica, Arial, sans-serif'
+        g.strokeText(f.sub, f.x, y + 19)
+        g.fillStyle = '#fff'
+        g.fillText(f.sub, f.x, y + 19)
       }
     }
-    ctx.globalAlpha = 1
+    g.globalAlpha = 1
   }
 
   #render(rdt: number): void {
-    const ctx = this.#ctx
+    if (this.#bgDirty) this.#drawStatic()
+    const g = this.#main
+    this.#g = g
     const dpr = this.#DPR
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    ctx.fillStyle = '#9cc97a'
-    ctx.fillRect(0, 0, this.#W, this.#H)
     let ox = 0
     let oy = 0
     if (this.#shake > 0) {
@@ -1305,24 +2898,74 @@ export class Junction {
       this.#shake *= 0.86
       if (this.#shake < 0.3) this.#shake = 0
     }
-    ctx.setTransform(dpr, 0, 0, dpr, ox * dpr, oy * dpr)
-    this.#ground()
-    this.#shadows()
+    g.setTransform(1, 0, 0, 1, 0, 0)
+    g.fillStyle = BACK
+    g.fillRect(0, 0, this.#canvas.width, this.#canvas.height)
+    g.drawImage(this.#bg, ox * dpr, oy * dpr)
+    g.setTransform(dpr, 0, 0, dpr, ox * dpr, oy * dpr)
+
+    // The stop line shows the light colour.
+    const st = this.#light.st
+    this.#gq(
+      -66,
+      -60,
+      -60,
+      60,
+      st === 'g' ? '#f4f4ef' : shade(LIGHT_COL[st], 0.95),
+    )
+    for (const v of this.#V) {
+      const L = laneY(v.lane)
+      this.#softShadow(v.s - v.len, L - v.w / 2, v.s, L + v.w / 2)
+    }
+    for (const p of this.#peds) {
+      this.#softShadow(p.x - 4, p.y - 4, p.x + 4, p.y + 4)
+      if (p.dog) {
+        const [dx, dy] = this.#dogAt(p)
+        this.#softShadow(dx - 4, dy - 2, dx + 4, dy + 2)
+      }
+    }
+    this.#softShadow(SITTER.x - 4, SITTER.y - 6, SITTER.x + 4, SITTER.y + 2)
     this.#rings()
     this.#streaks()
 
-    const objs: [number, () => void][] = []
-    for (const b of SCENE.bld) objs.push([b.y1, () => this.#drawBuilding(b)])
-    for (const t of SCENE.trees) objs.push([t[1] + 9, () => this.#drawTree(t)])
-    for (const p of POLES) objs.push([p.y + 2, () => this.#drawPole(p)])
-    for (const v of this.#V) {
-      const f = this.#seg(v, 0, v.len, -v.w / 2, v.w / 2)
-      objs.push([f[3], () => this.#drawV(v)])
-    }
-    for (const p of this.#peds) objs.push([p.y + 3, () => this.#drawPed(p)])
-    objs.sort((a, b) => a[0] - b[0])
     this.#glows = []
+    this.#drawSignal()
+    const objs: [number, () => void][] = []
+    for (const v of this.#V) {
+      const L = laneY(v.lane) + v.w / 2
+      objs.push([
+        Math.max(yrOf(v.s - v.len, L), yrOf(v.s, L)),
+        () => this.#drawV(v),
+      ])
+    }
+    for (const p of this.#peds)
+      objs.push([yrOf(p.x, p.y + 4), () => this.#drawPed(p)])
+    for (const l of this.#litter)
+      objs.push([yrOf(l.x, l.y + 3), () => this.#drawLitter(l)])
+    for (const p of NEAR_LAMPS)
+      objs.push([yrOf(p[0], p[1] + 2), () => this.#drawLamp(p)])
+    for (const p of BENCHES)
+      objs.push([yrOf(p[0], p[1] + 4), () => this.#drawBench(p)])
+    // The person on the bench sits after the bench is drawn. Not a target.
+    objs.push([
+      yrOf(SITTER.x, SITTER.y + 4) + 0.01,
+      () =>
+        this.#person(
+          {bb: null},
+          SITTER.x,
+          SITTER.y,
+          0,
+          -1,
+          SITTER.lk,
+          0,
+          true,
+          0,
+          null,
+        ),
+    ])
+    objs.sort((a, b) => a[0] - b[0])
     for (const [, draw] of objs) draw()
+    this.#drawTrails()
     this.#drawGlows()
     this.#drawStamps(rdt)
     this.#drawFloats(rdt)

@@ -21,9 +21,6 @@ export const RULES = [
   },
 ] as const satisfies readonly Rule[]
 
-/** Length of one shift in seconds. */
-export const SHIFT_SECONDS = 75
-
 /** Shift #1 is 1 Dec 2026 (UTC). */
 const EPOCH_MS = Date.UTC(2026, 11, 1)
 const DAY_MS = 86_400_000

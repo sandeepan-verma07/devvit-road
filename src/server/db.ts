@@ -10,6 +10,12 @@ const boardKey = (day: string): string => `lb:${day}`
 const playedKey = (day: string): string => `played:${day}`
 /** Hash per user: last daily day, streak, best daily score. */
 const userKey = (userId: string): string => `user:${userId}`
+/**
+ * Hash per day: field = username, value = Snoovatar URL ('' = no Snoovatar).
+ * A new day starts an empty cache, so changed avatars show the next day.
+ */
+const snooKey = (day: string): string => `snoo:${day}`
+const SNOO_SECONDS = 60 * 60 * 24 * 2
 
 export type UserStats = {last: string | null; streak: number; best: number}
 
@@ -38,6 +44,22 @@ export async function dbBoard(
   const players = await redis.zCard(key)
   const rows = await redis.zRange(key, 0, size - 1, {reverse: true, by: 'rank'})
   return {players, top: rows.map(r => ({name: r.member, score: r.score}))}
+}
+
+/** Cached Snoovatar URLs of the day. '' means the user has no Snoovatar. */
+export async function dbGetSnoos(
+  day: string,
+): Promise<{[name: string]: string}> {
+  return await redis.hGetAll(snooKey(day))
+}
+
+export async function dbSetSnoos(
+  day: string,
+  values: {[name: string]: string},
+): Promise<void> {
+  if (!Object.keys(values).length) return
+  await redis.hSet(snooKey(day), values)
+  await redis.expire(snooKey(day), SNOO_SECONDS)
 }
 
 /** Rank on today's board, 1 = top. */

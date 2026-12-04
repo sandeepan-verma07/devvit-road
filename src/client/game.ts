@@ -1,6 +1,6 @@
 import type {InitRsp, LeaderRow, ScoreRsp} from '../shared/api.ts'
-import {dayInfo, ruleById, SHIFT_SECONDS} from '../shared/day.ts'
-import {Junction, type ShiftResult} from './engine.ts'
+import {dayInfo} from '../shared/day.ts'
+import {Junction, LEVEL1, type ShiftResult} from './engine.ts'
 import {fetchInit, fetchScore} from './fetch.ts'
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => {
@@ -15,7 +15,6 @@ let day = {
   dayKey: local.dayKey,
   dayNum: local.dayNum,
   seed: local.seed,
-  rule: local.rule,
 }
 let init: InitRsp | undefined
 let played = false
@@ -28,7 +27,6 @@ const engine = new Junction($<HTMLCanvasElement>('cv'), $('game'), {
   onFlash: flash,
   onEnd: r => void onEnd(r),
 })
-engine.setRule(day.rule)
 
 function toast(text: string, kind?: 'ok' | 'bad'): void {
   const el = $('toast')
@@ -57,16 +55,15 @@ function streakText(streak: number, best: number): string {
 
 function renderStart(): void {
   $('dayline').textContent = `Shift #${day.dayNum} · ${day.dayKey}`
-  $('ruleT').textContent = day.rule.title
-  $('ruleS').textContent = day.rule.detail
-  $('rulechip').textContent = day.rule.title
+  $('goalT').textContent = `Fine ${LEVEL1.goal} rule-breakers`
+  $('rulechip').textContent = `Level ${LEVEL1.num} · ${LEVEL1.rules}`
   const note = $('startNote')
   const go = $('go')
   if (!init) {
     note.textContent = 'Offline. Your score will not be saved.'
     return
   }
-  go.textContent = played ? 'Practice shift' : 'Start shift'
+  go.textContent = played ? 'Practice Level 1' : 'Start Level 1'
   const parts: string[] = []
   if (played && init.dailyScore !== null)
     parts.push(`Your daily score: ${fmt(init.dailyScore)}.`)
@@ -91,8 +88,8 @@ function start(): void {
   $('hud').classList.remove('dim')
   toast(
     dailyRun
-      ? 'Daily shift. Tap the rule-breakers.'
-      : 'Practice shift. New traffic.',
+      ? `Level ${LEVEL1.num}. Fine ${LEVEL1.goal} rule-breakers.`
+      : 'Practice run. New traffic.',
   )
 }
 
@@ -103,14 +100,15 @@ async function onEnd(r: ShiftResult): Promise<void> {
     r.ok + r.wrong + r.missed
       ? Math.round((r.ok / (r.ok + r.wrong + r.missed)) * 100)
       : 0
-  $('rDay').textContent = `Shift #${day.dayNum} · ${day.rule.title}`
+  const time = `${Math.floor(r.secs / 60)}:${String(r.secs % 60).padStart(2, '0')}`
+  $('rDay').textContent = `Shift #${day.dayNum} · Level ${LEVEL1.num}`
   $('rScore').textContent = fmt(r.score)
   const stats: [string, string][] = [
+    ['Time', time],
+    ['Accuracy', `${acc}%`],
     ['Correct fines', `${r.ok}`],
     ['Wrong fines', `${r.wrong}`],
     ['Missed', `${r.missed}`],
-    ['Accuracy', `${acc}%`],
-    ['Ambulances on time', `${r.ambOk} of ${r.ambTotal}`],
     ['Best combo', `×${1 + Math.min(r.bestCombo, 8) * 0.25}`],
   ]
   const grid = $('rStats')
@@ -127,7 +125,7 @@ async function onEnd(r: ShiftResult): Promise<void> {
     }),
   )
   $('copy').dataset.t =
-    `Junction Duty #${day.dayNum}: ${r.score} points, ${acc}% accuracy, ${r.ambOk}/${r.ambTotal} ambulances on time`
+    `Junction Duty #${day.dayNum} · Level ${LEVEL1.num}: ${r.score} points in ${time}, ${acc}% accuracy`
   const tag = $('rTag')
   tag.textContent = dailyRun ? 'Saving daily score…' : 'Practice run'
   tag.className = dailyRun ? 'tag' : 'tag pr'
@@ -141,7 +139,16 @@ async function onEnd(r: ShiftResult): Promise<void> {
     return
   }
   played = true
-  const rsp = await fetchScore({dayKey: day.dayKey, ...r})
+  const rsp = await fetchScore({
+    dayKey: day.dayKey,
+    score: r.score,
+    ok: r.ok,
+    wrong: r.wrong,
+    missed: r.missed,
+    ambOk: r.ambOk,
+    ambTotal: r.ambTotal,
+    bestCombo: r.bestCombo,
+  })
   showSaved(rsp)
 }
 
@@ -200,11 +207,10 @@ function renderBoard(
 function hud(): void {
   if (engine.state === 'play') {
     $('score').textContent = fmt(engine.score)
-    const rem = engine.remaining
-    $('tlabel').textContent =
-      `Shift ${Math.floor(rem / 60)}:${String(Math.floor(rem % 60)).padStart(2, '0')}`
-    $('tbar').style.width = `${((rem / SHIFT_SECONDS) * 100).toFixed(1)}%`
-    $('tm').classList.toggle('low', rem < 10)
+    const done = Math.min(engine.progress, engine.goal)
+    $('plabel').textContent =
+      `Level ${LEVEL1.num} · ${done}/${engine.goal} fines`
+    $('pbar').style.width = `${((done / engine.goal) * 100).toFixed(1)}%`
     $('combo').textContent = `×${Math.round(engine.mult * 100) / 100}`
     $('combo').classList.toggle('hot', engine.combo >= 2)
     $('corr').classList.toggle('show', engine.corridorNeeded)
@@ -216,14 +222,10 @@ async function load(): Promise<void> {
   renderStart()
   init = await fetchInit()
   if (init) {
-    day = {
-      dayKey: init.dayKey,
-      dayNum: init.dayNum,
-      seed: init.seed,
-      rule: ruleById(init.ruleId),
-    }
+    day = {dayKey: init.dayKey, dayNum: init.dayNum, seed: init.seed}
     played = init.played
-    engine.setRule(day.rule)
+    // Scooter riders: the player's Snoovatar and the top wardens' ones.
+    engine.setAvatars(init.riders, init.avatar)
   }
   renderStart()
 }

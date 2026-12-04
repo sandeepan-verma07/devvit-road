@@ -21,6 +21,13 @@ export type InitRsp = {
   best: number
   players: number
   top: LeaderRow[]
+  /** The player's Snoovatar image URL. Null if they have none. */
+  avatar: string | null
+  /**
+   * Snoovatar image URLs for the scooter riders: the player first, then
+   * today's and yesterday's top wardens. Empty if nobody has a Snoovatar.
+   */
+  riders: string[]
 }
 
 /** Result of one finished shift. */

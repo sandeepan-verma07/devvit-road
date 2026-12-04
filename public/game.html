@@ -13,11 +13,20 @@
       box-sizing: border-box;
       min-width: 0;
     }
+    :root {
+      --ink: #f3f4f7;
+      --mute: #9aa3b2;
+      --panel: rgba(18, 20, 28, 0.86);
+      --card: #151822;
+      --line: #262b37;
+      --or: #ff6a1a;
+      --or-btn: #e85d0c;
+    }
     html,
     body {
       margin: 0;
       height: 100%;
-      background: #9cc97a;
+      background: #d6cebe;
     }
     body {
       font:
@@ -25,7 +34,7 @@
         'Helvetica Neue',
         Arial,
         sans-serif;
-      color: #17202b;
+      color: var(--ink);
       overflow: hidden;
       -webkit-user-select: none;
       user-select: none;
@@ -37,7 +46,7 @@
       border: 0;
     }
     button:focus-visible {
-      outline: 3px solid #4d96ff;
+      outline: 3px solid #ffd60a;
       outline-offset: 2px;
     }
     .game {
@@ -71,17 +80,27 @@
       align-items: stretch;
     }
     .pill {
-      background: rgba(255, 255, 255, 0.95);
+      background: linear-gradient(180deg, #2b3037 0%, #1f2329 100%);
+      border: 1.5px solid #b74d27;
       border-radius: 16px;
       padding: 6px 12px;
       display: flex;
       flex-direction: column;
       justify-content: center;
+      color: var(--ink);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.08),
+        0 4px 14px rgba(0, 0, 0, 0.22);
     }
     .lb {
-      font-size: 11px;
-      color: #5b6573;
+      font-size: 11.5px;
+      color: #c9ced8;
       line-height: 1.2;
+    }
+    .sv {
+      display: flex;
+      align-items: center;
+      gap: 4px;
     }
     #score {
       font-size: 24px;
@@ -93,21 +112,19 @@
       flex: 1;
     }
     .track {
-      height: 8px;
-      background: #e3e6ea;
+      height: 10px;
+      background: #2b303d;
       border-radius: 4px;
       overflow: hidden;
       margin-top: 5px;
     }
-    #tbar {
+    #pbar {
       display: block;
       height: 100%;
-      width: 100%;
-      background: #2ec4b6;
-      border-radius: 4px;
-    }
-    .tm.low #tbar {
-      background: #e63946;
+      width: 0;
+      background: linear-gradient(90deg, #f06a24, #df4407);
+      border-radius: 5px;
+      transition: width 0.3s;
     }
     .cb {
       font-weight: 800;
@@ -117,24 +134,26 @@
       transition: background 0.2s;
     }
     .cb.hot {
-      background: #ffcf3f;
+      background: var(--or-btn);
     }
     .mute {
       pointer-events: auto;
       width: 44px;
       border-radius: 16px;
-      background: rgba(255, 255, 255, 0.95);
-      color: #17202b;
+      background: linear-gradient(180deg, #2b3037 0%, #1f2329 100%);
+      border: 1.5px solid #b74d27;
+      color: var(--ink);
       display: grid;
       place-items: center;
     }
     .rule {
       justify-self: start;
-      background: #17202b;
-      color: #fff;
+      background: linear-gradient(180deg, #2b3037 0%, #1f2329 100%);
+      color: var(--ink);
       font-size: 13px;
-      padding: 6px 12px;
-      border-radius: 999px;
+      padding: 6px 12px 6px 10px;
+      border-radius: 10px;
+      border-left: 4px solid var(--or);
       font-weight: 700;
     }
     .toast {
@@ -142,7 +161,7 @@
       left: 50%;
       top: 128px;
       transform: translate(-50%, -8px);
-      background: #17202b;
+      background: #151822;
       color: #fff;
       font-weight: 700;
       font-size: 14px;
@@ -158,10 +177,10 @@
       transform: translate(-50%, 0);
     }
     .toast.bad {
-      background: #e63946;
+      background: #d62839;
     }
     .toast.ok {
-      background: #1f9d55;
+      background: var(--or-btn);
     }
     .corr {
       position: absolute;
@@ -213,7 +232,7 @@
       align-items: center;
       justify-content: center;
       padding: 16px;
-      background: rgba(12, 17, 24, 0.42);
+      background: rgba(8, 10, 16, 0.45);
       transition: opacity 0.3s;
     }
     .screen.hide {
@@ -221,7 +240,8 @@
       pointer-events: none;
     }
     .card {
-      background: #fff;
+      background: var(--card);
+      border: 1.5px solid var(--or);
       border-radius: 24px;
       padding: 22px;
       width: min(400px, 100%);
@@ -243,65 +263,74 @@
     }
     .meta {
       font-size: 13px;
-      color: #5b6573;
+      color: var(--mute);
       margin: 0;
     }
     .card p {
       margin: 0 0 4px;
       font-size: 15px;
     }
-    .today {
-      background: #ffe08a;
-      border-radius: 14px;
+    .lvl {
+      background: #20242f;
+      border-left: 4px solid var(--or);
+      border-radius: 12px;
       padding: 10px 12px;
       margin: 12px 0;
     }
-    .today small {
+    .lvl small {
       font-size: 12px;
-      color: #6b5512;
+      color: #ffb27a;
+      font-weight: 700;
     }
-    .today b {
+    .lvl b {
       display: block;
       font-size: 16px;
     }
-    .today span {
+    .lvl span {
       font-size: 13px;
-      color: #5a4a12;
+      color: var(--mute);
     }
     .legend {
       list-style: none;
       padding: 0;
       margin: 0 0 12px;
       display: grid;
-      gap: 7px;
+      gap: 8px;
       font-size: 13.5px;
       line-height: 1.35;
     }
     .legend li {
       display: grid;
-      grid-template-columns: 24px 1fr;
+      grid-template-columns: 26px 1fr;
       gap: 10px;
       align-items: center;
     }
+    .legend li span:last-child {
+      color: #c9ced8;
+    }
+    .legend b {
+      color: var(--ink);
+    }
     .sw {
-      width: 24px;
-      height: 24px;
-      border-radius: 7px;
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
       display: grid;
       place-items: center;
       font-weight: 800;
-      font-size: 16px;
+      font-size: 15px;
+      color: #fff;
     }
     .pts {
       font-size: 12.5px;
-      color: #5b6573;
+      color: var(--mute);
       margin: 0 0 14px;
     }
     .go {
       width: 100%;
       height: 54px;
       border-radius: 16px;
-      background: #17202b;
+      background: var(--or-btn);
       color: #fff;
       font-weight: 800;
       font-size: 17px;
@@ -310,14 +339,14 @@
       width: 100%;
       height: 46px;
       border-radius: 14px;
-      background: #eef1f4;
-      color: #17202b;
+      background: #232836;
+      color: var(--ink);
       font-weight: 700;
       margin-top: 8px;
     }
     .note {
       font-size: 12.5px;
-      color: #5b6573;
+      color: var(--mute);
       text-align: center;
       margin: 10px 0 0;
     }
@@ -328,19 +357,20 @@
       letter-spacing: -1px;
       margin: 8px 0 4px;
       font-variant-numeric: tabular-nums;
+      color: #fff;
     }
     .tag {
       display: inline-block;
       font-size: 12px;
       font-weight: 700;
-      background: #e7f6ee;
-      color: #17693d;
+      background: rgba(255, 106, 26, 0.16);
+      color: #ffb27a;
       border-radius: 999px;
       padding: 3px 10px;
     }
     .tag.pr {
-      background: #eef1f4;
-      color: #5b6573;
+      background: #232836;
+      color: var(--mute);
     }
     .stats {
       display: grid;
@@ -349,7 +379,7 @@
       margin: 14px 0;
     }
     .stat {
-      background: #f2f4f6;
+      background: #20242f;
       border-radius: 12px;
       padding: 8px 10px;
     }
@@ -360,7 +390,19 @@
     }
     .stat span {
       font-size: 12px;
-      color: #5b6573;
+      color: var(--mute);
+    }
+    .next {
+      background: #20242f;
+      border: 1px dashed #3a4050;
+      border-radius: 12px;
+      padding: 10px 12px;
+      margin: 0 0 12px;
+      font-size: 13.5px;
+      color: #c9ced8;
+    }
+    .next b {
+      color: #ffb27a;
     }
     .board {
       list-style: none;
@@ -373,10 +415,11 @@
       justify-content: space-between;
       gap: 8px;
       padding: 6px 0;
-      border-bottom: 1px solid #eef1f4;
+      border-bottom: 1px solid var(--line);
     }
     .board li.me {
       font-weight: 800;
+      color: #ffb27a;
     }
     .board b {
       font-variant-numeric: tabular-nums;
@@ -395,7 +438,8 @@
       .toast,
       .corr,
       .screen,
-      .cb {
+      .cb,
+      #pbar {
         transition: none;
       }
     }
@@ -406,12 +450,23 @@
       <canvas id="cv" aria-label="Traffic junction seen from a drone"></canvas>
       <div class="hud dim" id="hud">
         <div class="row">
-          <div class="pill">
-            <span class="lb">Score</span><b id="score">0</b>
+          <div class="pill sc">
+            <span class="lb">Score</span>
+            <span class="sv"
+              ><b id="score">0</b
+              ><svg
+                width="18"
+                height="20"
+                viewBox="0 0 18 20"
+                aria-hidden="true"
+              >
+                <path d="M9 1l8 9h-5v9H6v-9H1z" fill="#ff6a1a" />
+              </svg></span
+            >
           </div>
-          <div class="pill tm" id="tm">
-            <span class="lb" id="tlabel">Shift 1:15</span>
-            <div class="track"><i id="tbar"></i></div>
+          <div class="pill tm">
+            <span class="lb" id="plabel">Level 1 · 0/10 fines</span>
+            <div class="track"><i id="pbar"></i></div>
           </div>
           <div class="pill cb" id="combo">×1</div>
           <button class="mute" id="mute" type="button" aria-label="Mute sound">
@@ -432,7 +487,9 @@
             </svg>
           </button>
         </div>
-        <div class="rule" id="rulechip">Rule of the day</div>
+        <div class="rule" id="rulechip">
+          Level 1 · Helmets · Red lights · Litter
+        </div>
       </div>
       <div class="toast" id="toast"></div>
       <button class="corr" id="corr" type="button">
@@ -449,49 +506,46 @@
           <p class="meta" id="dayline">Shift</p>
           <h1>Junction Duty</h1>
           <p>
-            You have 75 seconds on traffic duty. Tap the drivers who break a
-            rule to fine them.
+            You are on traffic duty. Tap the people who break a rule to fine
+            them.
           </p>
-          <div class="today">
-            <small>Rule of the day</small><b id="ruleT">Rule</b
-            ><span id="ruleS"></span>
+          <div class="lvl">
+            <small>Level 1 · Main Street</small
+            ><b id="goalT">Fine 10 rule-breakers</b
+            ><span>No time limit. Be quick and be correct.</span>
           </div>
           <ul class="legend">
             <li>
-              <span class="sw" style="background:#ff4d4d"></span
+              <span class="sw" style="background:#ff4d4d">!</span
               ><span
                 ><b>Red light jump.</b>
-                Crosses after the light is red.</span
+                A vehicle crosses the stop line on red.</span
               >
             </li>
             <li>
-              <span
-                class="sw"
-                style="background:repeating-linear-gradient(90deg,#4d96ff 0 5px,#fff 5px 7px)"
-              ></span><span><b>Speeding.</b> Look for motion lines.</span>
+              <span class="sw" style="background:#e0a47c"></span
+              ><span><b>No helmet.</b> A scooter rider with a bare head.</span>
             </li>
             <li>
-              <span class="sw" style="background:#d9a07a"></span
-              ><span><b>No helmet.</b> A bare head on a bike.</span>
-            </li>
-            <li>
-              <span
-                class="sw"
-                style="background:repeating-linear-gradient(90deg,#fff 0 4px,#454a52 4px 8px)"
-              ></span><span
-                ><b>Blocking the zebra.</b>
-                Stops on the white stripes.</span
-              >
-            </li>
-            <li>
-              <span
-                class="sw"
-                style="background:#fff;border:2px solid #e63946;color:#e63946"
-                >+</span
-              ><span
-                ><b>Ambulance.</b>
-                It may cross on red. Never fine it. Press Green corridor to
-                clear its way.</span
+              <span class="sw" style="background:#6fe063">
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                >
+                  <rect
+                    x="7"
+                    y="5"
+                    width="10"
+                    height="15"
+                    rx="2"
+                    fill="#ff3b30"
+                  />
+                </svg>
+              </span><span
+                ><b>Littering.</b>
+                A walker throws trash. Tap the walker, not the trash.</span
               >
             </li>
           </ul>
@@ -499,7 +553,7 @@
             Correct fine +100, combos up to ×3. Wrong fine −50. Missed −25. Fine
             only after the rule is broken.
           </p>
-          <button class="go" id="go" type="button">Start shift</button>
+          <button class="go" id="go" type="button">Start Level 1</button>
           <p class="note" id="startNote">Loading today's shift…</p>
         </div>
       </section>
@@ -507,16 +561,22 @@
       <section class="screen hide" id="endS">
         <div class="card">
           <p class="meta" id="rDay">Shift report</p>
-          <h2>Shift report</h2>
+          <h2>Level 1 complete</h2>
           <span class="tag" id="rTag">Daily score</span>
           <div class="big" id="rScore">0</div>
           <div class="stats" id="rStats"></div>
+          <div class="next">
+            <b>Level 2 is coming soon.</b>
+            A new street and new rules.
+          </div>
           <p class="meta" id="rRank" style="margin:0 0 6px"></p>
           <ol class="board" id="rBoard"></ol>
           <p class="note" id="rStreak" style="margin:0 0 12px"></p>
-          <button class="go" id="again" type="button">Practice again</button>
+          <button class="go" id="again" type="button">
+            Play Level 1 again
+          </button>
           <button class="sec" id="copy" type="button">Copy result</button>
-          <p class="note">A new rule and new traffic come at 00:00 UTC.</p>
+          <p class="note">New traffic comes at 00:00 UTC.</p>
         </div>
       </section>
     </main>

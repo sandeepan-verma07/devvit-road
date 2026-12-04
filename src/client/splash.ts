@@ -1,6 +1,7 @@
 import {requestExpandedMode} from '@devvit/web/client'
 import {dayInfo} from '../shared/day.ts'
-import {Junction} from './engine.ts'
+import {Junction, LEVEL1} from './engine.ts'
+import {fetchInit} from './fetch.ts'
 
 const canvas = document.getElementById('cv') as HTMLCanvasElement
 const stage = document.getElementById('stage') as HTMLElement
@@ -9,12 +10,17 @@ const startBtn = document.getElementById('start-btn') as HTMLButtonElement
 // The feed card shows the junction with live traffic behind the title.
 const day = dayInfo(Date.now())
 const engine = new Junction(canvas, stage)
-engine.setRule(day.rule)
 
 const dayline = document.getElementById('dayline')
 const rule = document.getElementById('rule')
-if (dayline) dayline.textContent = `Shift #${day.dayNum} · a new rule every day`
-if (rule) rule.textContent = day.rule.title
+if (dayline)
+  dayline.textContent = `Shift #${day.dayNum} · new traffic every day`
+if (rule) rule.textContent = `Level ${LEVEL1.num} · ${LEVEL1.rules}`
+
+// The riders in the feed card are the player and the top wardens too.
+void fetchInit().then(init => {
+  if (init) engine.setAvatars(init.riders, init.avatar)
+})
 
 // Save battery: draw only while the post is on screen.
 const io = new IntersectionObserver(entries => {

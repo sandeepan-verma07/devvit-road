@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {createServer} from 'node:http'
 import type {AddressInfo, Server} from 'node:net'
 import {after, before, beforeEach, test} from 'node:test'
-import {type Context, redis, runWithContext} from '@devvit/web/server'
+import {type Context, reddit, redis, runWithContext} from '@devvit/web/server'
 import {
   Endpoint,
   type ErrorRsp,
@@ -20,6 +20,13 @@ let serverURL: string
 const hashes = new Map<string, Map<string, string>>()
 const zsets = new Map<string, Map<string, number>>()
 const original = {...redis}
+const originalSnoo = reddit.getSnoovatarUrl
+/** Usernames with a Snoovatar in the tests. */
+const SNOOS: {[name: string]: string} = {
+  warden: 'https://i.redd.it/snoovatar/warden.png',
+  chief: 'https://i.redd.it/snoovatar/chief.png',
+}
+let snooCalls = 0
 const hash = (key: string): Map<string, string> => {
   const h = hashes.get(key) ?? new Map<string, string>()
   hashes.set(key, h)
@@ -69,6 +76,11 @@ before(async () => {
       .slice(start, stop + 1)
       .map(([member, score]) => ({member, score}))) as typeof redis.zRange
   redis.expire = (async () => {}) as typeof redis.expire
+  reddit.getSnoovatarUrl = async (name: string) => {
+    snooCalls++
+    if (name === 'gone') throw Error('account unavailable')
+    return SNOOS[name]
+  }
 
   server = createServer(async (req, rsp) => {
     await runWithContext(
@@ -90,6 +102,7 @@ before(async () => {
 
 after(async () => {
   Object.assign(redis, original)
+  reddit.getSnoovatarUrl = originalSnoo
   if (!server.listening) return
   await new Promise<void>((resolve, reject) => {
     server.close(err => (err ? reject(err) : resolve()))
@@ -99,6 +112,7 @@ after(async () => {
 beforeEach(() => {
   hashes.clear()
   zsets.clear()
+  snooCalls = 0
 })
 
 function goodScore(): ScoreReq {
@@ -134,6 +148,41 @@ test('init gives today and an empty board', async () => {
   assert.equal(body.played, false)
   assert.equal(body.streak, 0)
   assert.equal(body.players, 0)
+})
+
+test('init gives Snoovatars for the riders, player first', async () => {
+  const today = dayInfo(Date.now()).dayKey
+  const prev = dayInfo(Date.now() - 86_400_000).dayKey
+  zset(`lb:${today}`).set('rookie', 300)
+  zset(`lb:${prev}`).set('chief', 900)
+  zset(`lb:${prev}`).set('gone', 800)
+  const body = (await (
+    await fetch(`${serverURL}/${Endpoint.Init}`)
+  ).json()) as InitRsp
+  assert.equal(body.avatar, SNOOS.warden)
+  // rookie has no Snoovatar, gone fails: both are left out.
+  assert.deepEqual(body.riders, [SNOOS.warden, SNOOS.chief])
+  assert.equal(snooCalls, 4)
+
+  // Second visit the same day: other players come from the cache. Only the
+  // player (always fresh) and the failed name are asked again.
+  await fetch(`${serverURL}/${Endpoint.Init}`)
+  assert.equal(snooCalls, 6)
+})
+
+test('a new avatar of the player shows at once', async () => {
+  await fetch(`${serverURL}/${Endpoint.Init}`)
+  const old = SNOOS.warden
+  SNOOS.warden = 'https://i.redd.it/snoovatar/warden-new.png'
+  try {
+    const body = (await (
+      await fetch(`${serverURL}/${Endpoint.Init}`)
+    ).json()) as InitRsp
+    assert.equal(body.avatar, SNOOS.warden)
+    assert.equal(body.riders[0], SNOOS.warden)
+  } finally {
+    SNOOS.warden = old as string
+  }
 })
 
 test('first run saves, second run is practice', async () => {

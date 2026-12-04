@@ -18,15 +18,19 @@ import {dayInfo} from '../shared/day.ts'
 import {
   dbBoard,
   dbGetDailyScore,
+  dbGetSnoos,
   dbGetUser,
   dbRank,
   dbSaveDaily,
+  dbSetSnoos,
   type UserStats,
 } from './db.ts'
 
 type AnyRsp = InitRsp | ScoreRsp | UiResponse | TriggerResponse | ErrorRsp
 
 const DAY_MS = 86_400_000
+/** Most usernames whose Snoovatars ride the scooters. */
+const RIDER_NAMES = 8
 
 export async function onReq(
   reqMsg: IncomingMessage,
@@ -80,7 +84,9 @@ async function routeInit(): Promise<InitRsp> {
   const day = dayInfo(now)
   const prev = dayInfo(now - DAY_MS).dayKey
   const userId = context.userId
+  const me = userId ? (context.username ?? null) : null
   const board = await dbBoard(day.dayKey)
+  const prevBoard = await dbBoard(prev)
 
   let stats: UserStats = {last: null, streak: 0, best: 0}
   let dailyScore: number | null = null
@@ -89,19 +95,76 @@ async function routeInit(): Promise<InitRsp> {
     dailyScore = await dbGetDailyScore(day.dayKey, userId)
   }
 
+  // The player rides first, then today's and yesterday's top wardens.
+  const names = [
+    ...new Set([
+      ...(me ? [me] : []),
+      ...board.top.map(r => r.name),
+      ...prevBoard.top.map(r => r.name),
+    ]),
+  ].slice(0, RIDER_NAMES)
+  const snoos = await snoovatars(day.dayKey, names, me)
+
   return {
     dayKey: day.dayKey,
     dayNum: day.dayNum,
     seed: day.seed,
     ruleId: day.rule.id,
-    username: userId ? (context.username ?? null) : null,
+    username: me,
     played: dailyScore !== null,
     dailyScore,
     streak: liveStreak(stats, day.dayKey, prev),
     best: stats.best,
     players: board.players,
     top: board.top,
+    avatar: (me && snoos.get(me)) || null,
+    riders: [...new Set(snoos.values())],
   }
+}
+
+/**
+ * Snoovatar URLs for these usernames, in the same order. Users without a
+ * Snoovatar are left out. Other players' results are cached in Redis for
+ * the day, so each name costs at most one Reddit API call per day. The
+ * player (fresh) is always asked again, so a new avatar shows at once. The
+ * new URL also goes into the cache, so other players see it too.
+ */
+async function snoovatars(
+  day: string,
+  names: string[],
+  fresh: string | null,
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  if (!names.length) return out
+  let cached: {[name: string]: string} = {}
+  try {
+    cached = await dbGetSnoos(day)
+  } catch (err) {
+    console.error(`snoovatar cache read failed; ${err}`)
+  }
+  const found: {[name: string]: string} = {}
+  await Promise.all(
+    names
+      .filter(n => n === fresh || cached[n] === undefined)
+      .map(async n => {
+        try {
+          found[n] = (await reddit.getSnoovatarUrl(n)) ?? ''
+        } catch (err) {
+          // Account unavailable or lookup failed. Not cached: try next time.
+          console.error(`getSnoovatarUrl(${n}) failed; ${err}`)
+        }
+      }),
+  )
+  try {
+    await dbSetSnoos(day, found)
+  } catch (err) {
+    console.error(`snoovatar cache write failed; ${err}`)
+  }
+  for (const n of names) {
+    const url = found[n] ?? cached[n]
+    if (url?.startsWith('https://')) out.set(n, url)
+  }
+  return out
 }
 
 async function routeScore(
@@ -201,7 +264,7 @@ async function routeAppInstall(): Promise<TriggerResponse> {
 
 function postTitle(): string {
   const day = dayInfo(Date.now())
-  return `Junction Duty: Shift #${day.dayNum}. ${day.rule.title}`
+  return `Junction Duty: Shift #${day.dayNum}`
 }
 
 async function readJson<T>(reqMsg: IncomingMessage): Promise<T> {

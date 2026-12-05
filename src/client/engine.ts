@@ -1,5 +1,5 @@
 /**
- * Junction Duty game engine, single-road view.
+ * devvit-road game engine, single-road view.
  *
  * One wide 3-lane road runs diagonally up the screen (traffic moves left to
  * right). A large traffic light stands beside the zebra crossing in the
@@ -10,9 +10,20 @@
  * Level 1 has no time limit. The level ends after LEVEL1.goal correct fines.
  * Rules: riders without a helmet, red light jumps, people who drop litter.
  *
+ * Then Level 2 starts in the same shift (level2.ts, level2game.ts): a front
+ * view from the middle lane. Rules: phone, seatbelt, helmet, red light (the
+ * light shows in the top bar), blocking the ambulance. The shift ends after
+ * LEVEL2.goal correct fines.
+ *
  * Scooter riders show real Snoovatars (from the Reddit API) when the server
  * sends them. Without them, riders use our own look.
  */
+
+import {type Avatar, loadImage, makeAvatar} from './avatar.ts'
+import {drawExample, FrontView, type L2Example} from './level2.ts'
+import {Street2, type V2} from './level2game.ts'
+
+export type {Avatar}
 
 type Kind = 'car' | 'bike' | 'truck' | 'amb'
 type Vio = 'red' | 'speed' | 'helmet' | 'zebra' | 'truck' | 'school' | 'pillion'
@@ -55,19 +66,6 @@ type Veh = {
   bb: BB | null
   /** Snoovatar of the rider. Undefined until one is picked. */
   av?: Avatar | null
-}
-
-/** A Snoovatar, ready to draw as a scooter rider. */
-type Avatar = {
-  /** Head and body of the avatar. The bottom fades out into the seat. */
-  spr: HTMLCanvasElement
-  /** Width / height of spr. */
-  ar: number
-  /**
-   * Helmet dome, as parts of the sprite width (x, rx) and height (y, ry):
-   * centre of the rim, half width, dome height.
-   */
-  helm: {x: number; y: number; rx: number; ry: number}
 }
 
 type Ped = {
@@ -129,6 +127,15 @@ type Float = {
 type Target = {bb: BB | null}
 type Stamp = {o: Target; t: number; txt: string; c: string}
 
+/** Pictures for the Level 1 instructions. */
+export type L1Example =
+  | 'red'
+  | 'wait'
+  | 'helmet'
+  | 'nohelmet'
+  | 'litter'
+  | 'clean'
+
 export type ShiftResult = {
   score: number
   ok: number
@@ -137,6 +144,8 @@ export type ShiftResult = {
   ambOk: number
   ambTotal: number
   bestCombo: number
+  /** Last level the player reached. */
+  level: number
   /** Seconds that the player took to finish the level. */
   secs: number
 }
@@ -162,28 +171,45 @@ export const LEVEL1: Level = {
   rules: 'Helmets · Red lights · Litter',
   walkers: 3,
   crossers: 3,
-  walkGap: [2.6, 4.2],
-  litter: 0.4,
+  walkGap: [2.2, 3.6],
+  litter: 0.66,
+}
+
+/**
+ * Level 1 pace: vehicles and walkers move this much faster than the first
+ * design, and vehicles come this much more often. 1.25 = 25% faster.
+ */
+const L1_PACE = 1.25
+
+/** Level 2: the checkpoint, front view. No walkers. */
+export const LEVEL2: Level = {
+  num: 2,
+  goal: 10,
+  rules: 'Phone · Belt · Helmet · Red light · Ambulance',
+  walkers: 0,
+  crossers: 0,
+  walkGap: [9, 9],
+  litter: 0,
 }
 
 /**
  * Where a Snoovatar sits on a scooter. Tune these after a playtest.
- * crop: top part of the avatar that shows (head and body, no legs).
  * seat, h: bottom and height of the drawn avatar (world units).
- * helm: helmet dome, as parts of the drawn width/height. Used only when
- * the image pixels cannot be read; else findHead() fits it to the head.
+ * The cut of the image and the helmet place are in avatar.ts.
  */
 const AV = {
-  crop: 0.72,
   seat: 14,
   h: 46,
-  helm: {x: 0.5, y: 0.27, rx: 0.3, ry: 0.18},
 } as const
 
 export type EngineHooks = {
   onToast?: (text: string, kind?: 'ok' | 'bad') => void
   onFlash?: () => void
   onEnd?: (result: ShiftResult) => void
+  /** A new level starts in the shift. */
+  onLevel?: (level: Level) => void
+  /** A Snoovatar image is ready (to draw the instruction pictures again). */
+  onAvatar?: () => void
 }
 
 // Camera: tilted down and turned so the road runs up the screen.
@@ -544,126 +570,6 @@ const BENCHES: readonly Pt[] = [-390, -250, -110, 150, 310].map(
   x => [x, 98] as const,
 )
 
-/** Loads an image. With cors, the server must allow it (for trimming). */
-function loadImage(url: string, cors: boolean): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image()
-    if (cors) img.crossOrigin = 'anonymous'
-    img.decoding = 'async'
-    img.onload = () => (img.naturalWidth ? resolve(img) : reject(Error(url)))
-    img.onerror = () => reject(Error(url))
-    img.src = url
-  })
-}
-
-/**
- * The box around the visible pixels of an image: x0, y0, x1, y1. Null when
- * the pixels cannot be read (an image without CORS) or the image is empty.
- */
-function trimBox(img: HTMLImageElement): BB | null {
-  const H = 120
-  const W = Math.max(1, Math.round((img.naturalWidth / img.naturalHeight) * H))
-  const c = document.createElement('canvas')
-  c.width = W
-  c.height = H
-  const g = c.getContext('2d', {willReadFrequently: true})
-  if (!g) return null
-  g.drawImage(img, 0, 0, W, H)
-  let px: Uint8ClampedArray
-  try {
-    px = g.getImageData(0, 0, W, H).data
-  } catch {
-    return null
-  }
-  let x0 = W
-  let y0 = H
-  let x1 = -1
-  let y1 = -1
-  for (let y = 0; y < H; y++)
-    for (let x = 0; x < W; x++)
-      if ((px[(y * W + x) * 4 + 3] ?? 0) > 24) {
-        x0 = Math.min(x0, x)
-        x1 = Math.max(x1, x)
-        y0 = Math.min(y0, y)
-        y1 = Math.max(y1, y)
-      }
-  if (x1 < 0) return null
-  const kx = img.naturalWidth / W
-  const ky = img.naturalHeight / H
-  return [x0 * kx, y0 * ky, (x1 + 1) * kx, (y1 + 1) * ky]
-}
-
-/**
- * Finds the head in a Snoovatar sprite: the widest row in the top part.
- * The helmet then covers the top of the head and leaves the eyes free.
- * Null when the pixels cannot be read.
- */
-function findHead(
-  g: CanvasRenderingContext2D,
-  w: number,
-  h: number,
-): Avatar['helm'] | null {
-  let px: Uint8ClampedArray
-  try {
-    px = g.getImageData(0, 0, w, h).data
-  } catch {
-    return null
-  }
-  // Longest run of solid pixels in each row: [start, length].
-  const runs: [number, number][] = []
-  const rows = Math.floor(h * 0.6)
-  for (let y = 0; y < rows; y++) {
-    let best: [number, number] = [0, 0]
-    let st = -1
-    for (let x = 0; x <= w; x++) {
-      const solid = x < w && (px[(y * w + x) * 4 + 3] ?? 0) > 40
-      if (solid && st < 0) st = x
-      if (!solid && st >= 0) {
-        if (x - st > best[1]) best = [st, x - st]
-        st = -1
-      }
-    }
-    runs.push(best)
-  }
-  let wide = 0
-  for (let y = 1; y < rows; y++)
-    if ((runs[y]?.[1] ?? 0) > (runs[wide]?.[1] ?? 0)) wide = y
-  const [x0, hw] = runs[wide] ?? [0, 0]
-  if (hw < w * 0.2) return null
-  // Head top: the first row at least half as wide as the head.
-  const top = runs.findIndex(r => r[1] >= hw * 0.5)
-  return {
-    x: (x0 + hw / 2) / w,
-    y: (top + hw * 0.2) / h,
-    rx: (hw * 0.52) / w,
-    ry: (hw * 0.32) / h,
-  }
-}
-
-/** Cuts the head and body out of a Snoovatar and fades the bottom. */
-function makeAvatar(img: HTMLImageElement): Avatar | null {
-  const box = trimBox(img) ?? [0, 0, img.naturalWidth, img.naturalHeight]
-  const bw = box[2] - box[0]
-  const bh = (box[3] - box[1]) * AV.crop
-  if (bw <= 0 || bh <= 0) return null
-  const sh = 160
-  const sw = Math.max(1, Math.round((sh * bw) / bh))
-  const c = document.createElement('canvas')
-  c.width = sw
-  c.height = sh
-  const g = c.getContext('2d', {willReadFrequently: true})
-  if (!g) return null
-  g.drawImage(img, box[0], box[1], bw, bh, 0, 0, sw, sh)
-  const helm = findHead(g, sw, sh) ?? AV.helm
-  g.globalCompositeOperation = 'destination-out'
-  const fade = g.createLinearGradient(0, sh * 0.78, 0, sh)
-  fade.addColorStop(0, 'rgba(0,0,0,0)')
-  fade.addColorStop(1, 'rgba(0,0,0,1)')
-  g.fillStyle = fade
-  g.fillRect(0, sh * 0.78, sw, sh * 0.22)
-  return {spr: c, ar: sw / sh, helm}
-}
-
 export class Junction {
   state: 'attract' | 'play' | 'end' = 'attract'
   score = 0
@@ -708,6 +614,8 @@ export class Junction {
   #goal = LEVEL1.goal
   /** Loaded Snoovatars for the scooter riders. */
   #avs: Avatar[] = []
+  /** The Snoovatar picked last, so the next pick is a different one. */
+  #lastAv: Avatar | null = null
   /** The player's own Snoovatar. */
   #me: Avatar | null = null
   #avGen = 0
@@ -730,6 +638,17 @@ export class Junction {
   #sirenHi = false
   #audio: AudioContext | null = null
   #paused = false
+  /** Level 2 traffic and its front view. */
+  readonly #street: Street2
+  #fv: FrontView | null = null
+  /** Seed of this shift, for Level 2 traffic. */
+  #seed = 0
+  /** Correct fines before this level started. */
+  #lvBase = 0
+  /** Clock time when Level 2 starts, or -1. */
+  #switchAt = -1
+  /** True while the Level 2 briefing screen shows. The clock waits. */
+  #brief = false
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -750,6 +669,20 @@ export class Junction {
     this.#R = rng((Math.random() * 1e9) | 0)
     this.#PR = rng((Math.random() * 1e9) | 0)
     this.#reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
+    this.#street = new Street2({
+      onMiss: v => {
+        this.#stats.missed++
+        this.score -= 25
+        this.combo = 0
+        this.#hooks.onToast?.(`Missed: ${v.hit} −25`, 'bad')
+      },
+      onAmbExit: onTime => this.#ambDone(onTime),
+      onAmbSpawn: () => {
+        this.#stats.ambTotal++
+        this.#hooks.onToast?.('Ambulance! Clear the road!', 'bad')
+      },
+      pickAvatar: id => this.#pickAvatar(id),
+    })
     this.#ro = new ResizeObserver(() => this.#resize())
     this.#ro.observe(box)
     this.#resize()
@@ -786,6 +719,7 @@ export class Junction {
           if (!av) return
           this.#avs.push(av)
           if (url === mine) this.#me = av
+          this.#hooks.onAvatar?.()
         })
         .catch(() => {
           // Blocked or missing image: riders keep our own look.
@@ -794,11 +728,25 @@ export class Junction {
   }
 
   /** Picks the Snoovatar of a rider. The player's own one rides 1 in 3. */
-  #pickAvatar(id: number): Avatar | null {
+  /**
+   * Picks the Snoovatar of a rider or driver at random. The player's own
+   * one comes about 1 in 4. The same Snoovatar does not come twice in a
+   * row when there are 2 or more.
+   */
+  #pickAvatar(_id: number): Avatar | null {
     const n = this.#avs.length
     if (!n) return null
-    if (this.#me && (id % 3 === 0 || n === 1)) return this.#me
-    return this.#avs[id % n] ?? null
+    if (n === 1) return this.#avs[0] ?? null
+    let av: Avatar | null = null
+    for (let i = 0; i < 4; i++) {
+      av =
+        this.#me && Math.random() < 0.25
+          ? this.#me
+          : (this.#avs[Math.floor(Math.random() * n)] ?? null)
+      if (av !== this.#lastAv) break
+    }
+    this.#lastAv = av
+    return av
   }
 
   get mult(): number {
@@ -807,16 +755,187 @@ export class Junction {
 
   /** Correct fines in this level. */
   get progress(): number {
-    return this.#stats.ok
+    return this.#stats.ok - this.#lvBase
+  }
+
+  get level(): Level {
+    return this.#level
+  }
+
+  /** True while the Level 2 briefing screen shows. */
+  get briefing(): boolean {
+    return this.#brief
+  }
+
+  /** The player closed the Level 2 briefing: traffic starts. */
+  beginLevel2(): void {
+    if (!this.#brief) return
+    this.#brief = false
+    this.#street.reset(this.#seed, this.clk)
+  }
+
+  /** Draws the briefing examples with the game's own drawing code. */
+  drawExamples(list: readonly [HTMLCanvasElement, L2Example][]): void {
+    for (const [i, [cv, kind]] of list.entries())
+      drawExample(cv, kind, this.#me ?? this.#pickAvatar(i))
+  }
+
+  /**
+   * Draws the Level 1 instruction pictures with the game's own drawing code:
+   * a close camera on one example. The game state is not changed.
+   */
+  drawL1Examples(list: readonly [HTMLCanvasElement, L1Example][]): void {
+    const keep = {
+      g: this.#g,
+      K: this.#K,
+      CX: this.#CX,
+      CY: this.#CYc,
+      light: this.#light,
+      glows: this.#glows,
+    }
+    try {
+      for (const [cv, kind] of list) this.#drawL1Example(cv, kind)
+    } finally {
+      this.#g = keep.g
+      this.#K = keep.K
+      this.#CX = keep.CX
+      this.#CYc = keep.CY
+      this.#light = keep.light
+      this.#glows = keep.glows
+    }
+  }
+
+  #drawL1Example(cv: HTMLCanvasElement, kind: L1Example): void {
+    const r = cv.getBoundingClientRect()
+    const W = Math.max(60, r.width)
+    const H = Math.max(50, r.height)
+    const dpr = Math.min(2, window.devicePixelRatio || 1)
+    cv.width = Math.round(W * dpr)
+    cv.height = Math.round(H * dpr)
+    const g = cv.getContext('2d')
+    if (!g) return
+    g.setTransform(dpr, 0, 0, dpr, 0, 0)
+    g.fillStyle = BACK
+    g.fillRect(0, 0, W, H)
+    this.#g = g
+    this.#glows = []
+    const car = kind === 'red' || kind === 'wait'
+    const bike = kind === 'helmet' || kind === 'nohelmet'
+    // Camera: world point in the middle of the picture, world units across.
+    const [tx, ty, tz, span] = car
+      ? [-50, -18, 60, 250]
+      : bike
+        ? [-16, 2, 16, 96]
+        : [20, 84, 10, 74]
+    this.#K = W / span
+    this.#CX = 0
+    this.#CYc = 0
+    const c = this.#P(tx, ty, tz)
+    this.#CX = W / 2 - c[0]
+    this.#CYc = H / 2 - c[1]
+    this.#light = {st: car ? 'r' : 'g', t: 9}
+    this.#drawGround()
+    const veh = (k: Kind, s: number, bare: boolean): Veh => ({
+      id: 9000 + (k === 'car' ? 1 : 2),
+      lane: 1,
+      kind: k,
+      vio: null,
+      hit: null,
+      fined: false,
+      s,
+      v: 0,
+      sp: 0,
+      len: k === 'car' ? 46 : 36,
+      w: k === 'car' ? 24 : 12,
+      top: k === 'car' ? 19 : 36,
+      col: kind === 'red' ? '#e84a2e' : '#2f6fe0',
+      t0: 0,
+      bare,
+      pil: 0,
+      ideal: 1,
+      bb: null,
+    })
+    if (car) {
+      this.#gq(-66, -60, -60, 60, shade(LIGHT_COL.r, 0.95))
+      const v = veh('car', kind === 'red' ? STOP + 36 : STOP - 2, false)
+      this.#softShadow(v.s - v.len, -v.w / 2, v.s, v.w / 2)
+      this.#drawSignal()
+      this.#drawV(v)
+      this.#drawGlows(g)
+    } else if (bike) {
+      const v = veh('bike', 2, kind === 'nohelmet')
+      this.#softShadow(v.s - v.len, -v.w / 2, v.s, v.w / 2)
+      this.#drawV(v)
+    } else {
+      const p: Ped = {
+        id: 9003,
+        x: 18,
+        y: 82,
+        vx: 1,
+        vy: 0,
+        lk: LOOKS[kind === 'litter' ? 2 : 0] as Look,
+        dog: false,
+        cross: false,
+        lit: kind === 'litter' ? 2 : 0,
+        tx: 0,
+        hit: null,
+        fined: false,
+        ph: 1,
+        thr: kind === 'litter' ? this.clk - 0.15 : -1,
+        bb: null,
+      }
+      this.#softShadow(p.x - 4, p.y - 4, p.x + 4, p.y + 4)
+      this.#drawPed(p)
+      if (kind === 'litter') {
+        const l: Litter = {
+          pid: p.id,
+          x: 28,
+          y: 92,
+          z: 14,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          t: 0,
+          c: '#f2c230',
+          landed: false,
+          trail: [
+            [21, 85, 20],
+            [24, 88, 19],
+            [26, 90, 17],
+          ],
+        }
+        // White dots behind the litter, as in #drawTrails.
+        for (const [i, [x, y, z]] of l.trail.entries()) {
+          const q = this.#P(x, y, z + 1.6)
+          g.globalAlpha = ((i + 1) / l.trail.length) * 0.85
+          g.fillStyle = '#ffffff'
+          g.beginPath()
+          g.arc(q[0], q[1], (0.8 + i * 0.45) * this.#scaleAt(x, y, z), 0, 7)
+          g.fill()
+        }
+        g.globalAlpha = 1
+        this.#drawLitter(l)
+      }
+    }
+  }
+
+  /** Level 2 traffic light, for the top bar. */
+  get light(): Light {
+    return this.#street.light.st
   }
 
   get goal(): number {
     return this.#goal
   }
 
-  /** True when an ambulance waits for the Green corridor button. */
+  /**
+   * True when an ambulance waits for the button: "Green corridor" in
+   * Level 1, "Clear for ambulance" in Level 2.
+   */
   get corridorNeeded(): boolean {
-    return this.state === 'play' && !this.#hold && !!this.#corridorAmb()
+    if (this.state !== 'play' || this.#brief) return false
+    if (this.#level.num === 2) return this.#street.corridorNeeded
+    return !this.#hold && !!this.#corridorAmb()
   }
 
   /** Creates the audio context. Call it from a click handler. */
@@ -860,6 +979,12 @@ export class Junction {
     this.#secs = 0
     this.#level = LEVEL1
     this.#goal = LEVEL1.goal
+    this.#seed = seed
+    this.#lvBase = 0
+    this.#switchAt = -1
+    this.#brief = false
+    this.#street.V = []
+    this.#bgDirty = true
     this.#light = {st: 'g', t: 5.5}
     this.#hold = false
     this.#holdAmb = null
@@ -869,7 +994,48 @@ export class Junction {
     this.#walkT = this.#level.walkGap[0]
   }
 
+  /** Level 2 starts: the front view. Score and combo carry on. */
+  #startLevel2(): void {
+    this.#switchAt = -1
+    this.#level = LEVEL2
+    this.#goal = LEVEL2.goal
+    this.#lvBase = this.#stats.ok
+    this.#V = []
+    this.#peds = []
+    this.#litter = []
+    this.#pend = []
+    this.#Q = []
+    this.#hold = false
+    this.#holdAmb = null
+    this.#street.reset(this.#seed, this.clk)
+    // The briefing screen shows first. Traffic waits for beginLevel2().
+    this.#brief = true
+    this.#bgDirty = true
+    this.#hooks.onLevel?.(LEVEL2)
+  }
+
+  /** The ambulance leaves the street: on time or late. */
+  #ambDone(onTime: boolean): void {
+    if (onTime) {
+      this.score += 200
+      this.#stats.ambOk++
+      this.#hooks.onToast?.('Patient on time +200', 'ok')
+      this.#sfxGood()
+    } else {
+      this.score -= 100
+      this.combo = 0
+      this.#hooks.onToast?.('Ambulance delayed −100', 'bad')
+      this.#sfxBad()
+    }
+  }
+
   pressCorridor(): void {
+    if (this.#level.num === 2) {
+      if (this.state !== 'play' || !this.#street.clearRoad()) return
+      this.#tone(880, 0.1, 'square', 0.05)
+      this.#hooks.onToast?.('Road cleared for the ambulance', 'ok')
+      return
+    }
     const amb = this.#corridorAmb()
     if (!amb || this.state !== 'play') return
     this.#hold = true
@@ -903,6 +1069,7 @@ export class Junction {
     this.#K = Math.min(this.#W / 290, this.#H / 540) * 1.3
     this.#CX = this.#W * 0.55
     this.#CYc = this.#H * 0.6
+    this.#fv?.resize(this.#W, this.#H)
     this.#bgDirty = true
   }
 
@@ -924,11 +1091,13 @@ export class Junction {
     if (r2 < 0.05) kind = 'truck'
     else if (r2 < 0.5) {
       kind = 'bike'
-      if (rr < 0.36) {
+      // Rule-breakers: 43% no helmet, 24% red light (scooters), 31% red
+      // light (cars). 20% more than before, so the player stays busy.
+      if (rr < 0.432) {
         bare = true
         vio = 'helmet'
-      } else if (rr < 0.5) vio = 'red'
-    } else if (rr < 0.18) vio = 'red'
+      } else if (rr < 0.672) vio = 'red'
+    } else if (rr < 0.312) vio = 'red'
     this.#run = kind === this.#runKind ? this.#run + 1 : 1
     this.#runKind = kind
     return {t, lane, kind, vio, col, bare, pil: 0, r: rs}
@@ -938,7 +1107,7 @@ export class Junction {
   #fill(): void {
     while (this.#nextT < this.clk + 8) {
       this.#Q.push(this.#spec(this.#R, this.#nextT))
-      this.#nextT += 1.2 + this.#R() * 1.0
+      this.#nextT += (1.2 + this.#R() * 1.0) / L1_PACE
     }
   }
 
@@ -950,7 +1119,7 @@ export class Junction {
       car: [46, 24, 52, 19],
     }
     const [len, w, base, top] = size[sp.kind]
-    let speed = base
+    let speed = base * L1_PACE
     if (sp.vio === 'speed') speed = 170
     if (sp.vio === 'school') speed = 118
     speed *= 0.94 + sp.r * 0.12
@@ -1096,17 +1265,7 @@ export class Junction {
   #exit(v: Veh): void {
     if (this.state !== 'play') return
     if (v.kind === 'amb') {
-      if (this.clk - v.t0 < v.ideal + 2.2) {
-        this.score += 200
-        this.#stats.ambOk++
-        this.#hooks.onToast?.('Patient on time +200', 'ok')
-        this.#sfxGood()
-      } else {
-        this.score -= 100
-        this.combo = 0
-        this.#hooks.onToast?.('Ambulance delayed −100', 'bad')
-        this.#sfxBad()
-      }
+      this.#ambDone(this.clk - v.t0 < v.ideal + 2.2)
       return
     }
     if (v.hit && !v.fined) {
@@ -1123,7 +1282,7 @@ export class Junction {
     const dir = P() < 0.5 ? -1 : 1
     const near = P() < 0.6
     const y = near ? 78 + P() * 10 : -88 + P() * 10
-    const speed = 20 + P() * 10
+    const speed = (20 + P() * 10) * L1_PACE
     const lk = pick(LOOKS, P())
     const lit = canLitter && P() < this.#level.litter ? 1 : 0
     const tx = 40 + P() * 200
@@ -1268,22 +1427,34 @@ export class Junction {
       score: this.score,
       ...this.#stats,
       secs: Math.round(this.#secs),
+      level: this.#level.num,
     })
   }
 
   // ---------------------------------------------------------------- input
 
   #tap(ev: PointerEvent): void {
-    if (this.state !== 'play' || this.#endAt >= 0) return
+    if (
+      this.state !== 'play' ||
+      this.#endAt >= 0 ||
+      this.#switchAt >= 0 ||
+      this.#brief
+    )
+      return
     const r = this.#canvas.getBoundingClientRect()
     const x = ev.clientX - r.left
     const y = ev.clientY - r.top
     // Vehicles get a larger touch area than walkers.
-    const cands: [Veh | Ped, number][] = [
-      ...this.#V.map(v => [v, 24] as [Veh, number]),
-      ...this.#peds.filter(p => !p.cross).map(p => [p, 16] as [Ped, number]),
-    ]
-    let best: Veh | Ped | null = null
+    const cands: [Veh | Ped | V2, number][] =
+      this.#level.num === 2
+        ? this.#street.V.map(v => [v, 24] as [V2, number])
+        : [
+            ...this.#V.map(v => [v, 24] as [Veh, number]),
+            ...this.#peds
+              .filter(p => !p.cross)
+              .map(p => [p, 16] as [Ped, number]),
+          ]
+    let best: Veh | Ped | V2 | null = null
     let bd = 1e9
     for (const [o, min] of cands) {
       if (!o.bb || o.fined) continue
@@ -1303,7 +1474,7 @@ export class Junction {
     if (best) this.#fine(best, x, y)
   }
 
-  #fine(o: Veh | Ped, x: number, y: number): void {
+  #fine(o: Veh | Ped | V2, x: number, y: number): void {
     const s = this.#stats
     if ('kind' in o && o.kind === 'amb') {
       this.score -= 150
@@ -1331,10 +1502,13 @@ export class Junction {
       this.combo++
       s.ok++
       s.bestCombo = Math.max(s.bestCombo, this.combo)
-      this.#stamps.push({o, t: 0, txt: 'FINED', c: '#ff6a1a'})
+      // Level 2 stamps show the plate and the rule.
+      const txt = 'plate' in o ? this.#street.stamp(o) : 'FINED'
+      this.#stamps.push({o, t: 0, txt, c: '#ff6a1a'})
       this.#floats.push({
         x,
-        y: y - 24,
+        // Level 2 vehicles are big: put the points below the plate stamp.
+        y: 'plate' in o ? y + 34 : y - 24,
         txt: `+${pts}`,
         sub: o.hit,
         c: '#7CFFB2',
@@ -1347,10 +1521,17 @@ export class Junction {
           if (l.pid === o.id && l.landed) l.t = Math.max(l.t, 7.6)
       this.#hitstop = 0.16
       this.#sfxGood()
-      if (s.ok >= this.#goal && this.#endAt < 0) {
-        this.#secs = this.clk
-        this.#endAt = this.clk + 1
-        this.#hooks.onToast?.(`Level ${LEVEL1.num} complete!`, 'ok')
+      if (this.progress >= this.#goal && this.#endAt < 0) {
+        if (this.#level.num === 1) {
+          if (this.#switchAt < 0) {
+            this.#switchAt = this.clk + 1.2
+            this.#hooks.onToast?.('Level 1 complete! Level 2 next', 'ok')
+          }
+        } else {
+          this.#secs = this.clk
+          this.#endAt = this.clk + 1
+          this.#hooks.onToast?.(`Level ${this.#level.num} complete!`, 'ok')
+        }
       }
       return
     }
@@ -1416,7 +1597,11 @@ export class Junction {
   }
 
   #siren(dt: number): void {
-    if (this.state !== 'play' || !this.#V.some(v => v.kind === 'amb')) return
+    const on =
+      this.#level.num === 2
+        ? this.#street.siren
+        : this.#V.some(v => v.kind === 'amb')
+    if (this.state !== 'play' || !on) return
     this.#sirenT -= dt
     if (this.#sirenT <= 0) {
       this.#tone(this.#sirenHi ? 960 : 740, 0.42, 'triangle', 0.025)
@@ -1435,16 +1620,30 @@ export class Junction {
       this.#hitstop -= rdt
       dt *= 0.3
     }
+    // The clock and the traffic wait while the briefing screen shows.
+    if (this.#brief) dt = 0
     this.clk += dt
     if (this.state === 'play' && this.#endAt >= 0 && this.clk >= this.#endAt)
       this.#endShift()
-    this.#fill()
-    this.#stepLights(dt)
-    this.#spawnDue()
-    this.#update(dt)
-    this.#updPeds(dt)
-    this.#siren(dt)
-    this.#render(rdt)
+    if (
+      this.state === 'play' &&
+      this.#switchAt >= 0 &&
+      this.clk >= this.#switchAt
+    )
+      this.#startLevel2()
+    if (this.#level.num === 2) {
+      this.#street.update(dt, this.clk, this.state === 'play')
+      this.#siren(dt)
+      this.#renderL2(rdt)
+    } else {
+      this.#fill()
+      this.#stepLights(dt)
+      this.#spawnDue()
+      this.#update(dt)
+      this.#updPeds(dt)
+      this.#siren(dt)
+      this.#render(rdt)
+    }
     if (!this.#paused) this.#raf = requestAnimationFrame(n => this.#frame(n))
   }
 
@@ -1726,13 +1925,8 @@ export class Junction {
     }
   }
 
-  /** Ground, buildings, lawn and far lamps. Drawn once per resize. */
-  #drawStatic(): void {
-    const g = this.#bgCtx
-    this.#g = g
-    g.setTransform(this.#DPR, 0, 0, this.#DPR, 0, 0)
-    g.fillStyle = BACK
-    g.fillRect(0, 0, this.#W, this.#H)
+  /** Plaza, lawn stripes, pavements, road, lane marks and the zebra. */
+  #drawGround(): void {
     const gq = (
       x0: number,
       y0: number,
@@ -1763,6 +1957,16 @@ export class Junction {
       gq(x, -118, x + 1, -64, 'rgba(90,80,60,.10)')
       gq(x, 64, x + 1, 110, 'rgba(90,80,60,.10)')
     }
+  }
+
+  /** Ground, buildings, lawn and far lamps. Drawn once per resize. */
+  #drawStatic(): void {
+    const g = this.#bgCtx
+    this.#g = g
+    g.setTransform(this.#DPR, 0, 0, this.#DPR, 0, 0)
+    g.fillStyle = BACK
+    g.fillRect(0, 0, this.#W, this.#H)
+    this.#drawGround()
     // Soft shadows of the buildings on the plaza and the pavement.
     g.filter = 'blur(6px)'
     for (const b of TOWERS) this.#shadow(b.x0, b.y0, b.x1, b.y1, b.h, 0.2)
@@ -2811,8 +3015,7 @@ export class Junction {
     }
   }
 
-  #drawGlows(): void {
-    const g = this.#main
+  #drawGlows(g: CanvasRenderingContext2D = this.#main): void {
     for (const [p, c, r] of this.#glows) {
       const grad = g.createRadialGradient(p[0], p[1], 0, p[0], p[1], r)
       grad.addColorStop(0, c)
@@ -2841,15 +3044,16 @@ export class Junction {
       g.translate((b[0] + b[2]) / 2, b[1] - 16)
       g.rotate(-0.18)
       g.scale(sc, sc)
+      g.font = '800 16px Helvetica, Arial, sans-serif'
+      const hw = Math.max(38, g.measureText(s.txt).width / 2 + 12)
       g.fillStyle = '#fff'
       g.strokeStyle = s.c
       g.lineWidth = 3
       g.beginPath()
-      g.rect(-38, -13, 76, 26)
+      g.rect(-hw, -13, hw * 2, 26)
       g.fill()
       g.stroke()
       g.fillStyle = s.c
-      g.font = '800 16px Helvetica, Arial, sans-serif'
       g.textAlign = 'center'
       g.textBaseline = 'middle'
       g.fillText(s.txt, 0, 1)
@@ -2881,6 +3085,43 @@ export class Junction {
       }
     }
     g.globalAlpha = 1
+  }
+
+  /** Level 2: the cached city, then the traffic, stamps and floats. */
+  #renderL2(rdt: number): void {
+    const dpr = this.#DPR
+    const fv = this.#fv ?? new FrontView(this.#bgCtx, this.#W, this.#H)
+    this.#fv = fv
+    if (this.#bgDirty) {
+      const b = this.#bgCtx
+      b.setTransform(1, 0, 0, 1, 0, 0)
+      b.clearRect(0, 0, this.#bg.width, this.#bg.height)
+      b.setTransform(dpr, 0, 0, dpr, 0, 0)
+      fv.g = b
+      fv.resize(this.#W, this.#H)
+      fv.drawStatic()
+      this.#bgDirty = false
+    }
+    const g = this.#main
+    let ox = 0
+    let oy = 0
+    if (this.#shake > 0) {
+      if (!this.#reduced) {
+        ox = (Math.random() - 0.5) * this.#shake
+        oy = (Math.random() - 0.5) * this.#shake
+      }
+      this.#shake *= 0.86
+      if (this.#shake < 0.3) this.#shake = 0
+    }
+    g.setTransform(1, 0, 0, 1, 0, 0)
+    g.fillStyle = BACK
+    g.fillRect(0, 0, this.#canvas.width, this.#canvas.height)
+    g.drawImage(this.#bg, ox * dpr, oy * dpr)
+    g.setTransform(dpr, 0, 0, dpr, ox * dpr, oy * dpr)
+    fv.g = g
+    this.#street.draw(fv, this.clk)
+    this.#drawStamps(rdt)
+    this.#drawFloats(rdt)
   }
 
   #render(rdt: number): void {

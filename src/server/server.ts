@@ -264,7 +264,7 @@ async function routeAppInstall(): Promise<TriggerResponse> {
 
 function postTitle(): string {
   const day = dayInfo(Date.now())
-  return `Junction Duty: Shift #${day.dayNum}`
+  return `devvit-road: Shift #${day.dayNum}`
 }
 
 async function readJson<T>(reqMsg: IncomingMessage): Promise<T> {

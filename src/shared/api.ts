@@ -43,7 +43,8 @@ export type ScoreReq = {
 }
 
 export type ScoreRsp = {
-  /** True when this run was the player's first run today and was saved. */
+  /** True when this run is now the player's score on today's board: the
+   * first run of the day, or a run with a higher score. */
   daily: boolean
   dailyScore: number | null
   streak: number

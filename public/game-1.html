@@ -1,0 +1,949 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta
+      name="viewport"
+      content="width=device-width, maximum-scale=1, minimum-scale=1, user-scalable=no"
+    >
+    <title>Junction Duty</title>
+    <link rel="modulepreload" href="game.js">
+    <style>
+    * {
+      box-sizing: border-box;
+      min-width: 0;
+    }
+    :root {
+      --ink: #f3f4f7;
+      --mute: #9aa3b2;
+      --panel: rgba(18, 20, 28, 0.86);
+      --card: #151822;
+      --line: #262b37;
+      --or: #ff6a1a;
+      --or-btn: #e85d0c;
+    }
+    html,
+    body {
+      margin: 0;
+      height: 100%;
+      background: #d6cebe;
+    }
+    body {
+      font:
+        16px / 1.5 Helvetica,
+        'Helvetica Neue',
+        Arial,
+        sans-serif;
+      color: var(--ink);
+      overflow: hidden;
+      -webkit-user-select: none;
+      user-select: none;
+      touch-action: manipulation;
+    }
+    button {
+      font: inherit;
+      cursor: pointer;
+      border: 0;
+    }
+    button:focus-visible {
+      outline: 3px solid #ffd60a;
+      outline-offset: 2px;
+    }
+    .game {
+      position: fixed;
+      inset: 0;
+      overflow: hidden;
+    }
+    canvas {
+      position: absolute;
+      inset: 0;
+      display: block;
+      cursor: crosshair;
+    }
+    .hud {
+      position: absolute;
+      inset: 0 0 auto;
+      padding: 12px 12px 0;
+      display: grid;
+      gap: 8px;
+      pointer-events: none;
+      transition: opacity 0.3s;
+      max-width: 560px;
+      margin: 0 auto;
+    }
+    .hud.dim {
+      opacity: 0;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+      align-items: stretch;
+    }
+    .pill {
+      background: linear-gradient(180deg, #2b3037 0%, #1f2329 100%);
+      border: 1.5px solid #b74d27;
+      border-radius: 16px;
+      padding: 6px 12px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      color: var(--ink);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.08),
+        0 4px 14px rgba(0, 0, 0, 0.22);
+    }
+    .lb {
+      font-size: 11.5px;
+      color: #c9ced8;
+      line-height: 1.2;
+    }
+    .sv {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    #score {
+      font-size: 24px;
+      line-height: 1.1;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+    }
+    .tm {
+      flex: 1;
+    }
+    .track {
+      height: 10px;
+      background: #2b303d;
+      border-radius: 4px;
+      overflow: hidden;
+      margin-top: 5px;
+    }
+    #pbar {
+      display: block;
+      height: 100%;
+      width: 0;
+      background: linear-gradient(90deg, #f06a24, #df4407);
+      border-radius: 5px;
+      transition: width 0.3s;
+    }
+    .cb {
+      font-weight: 800;
+      font-size: 18px;
+      align-items: center;
+      min-width: 66px;
+      transition: background 0.2s;
+    }
+    .cb.hot {
+      background: var(--or-btn);
+    }
+    /* Level 2 traffic light in the top bar. */
+    .tl {
+      align-items: center;
+      gap: 4px;
+      padding: 6px 11px;
+      background: linear-gradient(180deg, #3a3221 0%, #241f14 100%);
+      border-color: #d9a52b;
+    }
+    .tl[hidden] {
+      display: none;
+    }
+    .tl i {
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: #45403a;
+      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.5);
+    }
+    .tl[data-st='r'] .r {
+      background: #ff4d4d;
+      box-shadow: 0 0 12px 2px #ff4d4d;
+    }
+    .tl[data-st='a'] .a {
+      background: #ffc53d;
+      box-shadow: 0 0 12px 2px #ffc53d;
+    }
+    .tl[data-st='g'] .g {
+      background: #39e27a;
+      box-shadow: 0 0 12px 2px #39e27a;
+    }
+    /* On red the whole light pulses, so the player sees it at once. */
+    .tl[data-st='r'] {
+      border-color: #ff4d4d;
+      animation: tlpulse 0.8s ease-in-out infinite;
+    }
+    @keyframes tlpulse {
+      50% {
+        box-shadow: 0 0 18px 3px rgba(255, 77, 77, 0.55);
+      }
+    }
+    .mute {
+      pointer-events: auto;
+      width: 44px;
+      border-radius: 16px;
+      background: linear-gradient(180deg, #2b3037 0%, #1f2329 100%);
+      border: 1.5px solid #b74d27;
+      color: var(--ink);
+      display: grid;
+      place-items: center;
+    }
+    .rule {
+      justify-self: start;
+      background: linear-gradient(180deg, #2b3037 0%, #1f2329 100%);
+      color: var(--ink);
+      font-size: 13px;
+      padding: 6px 12px 6px 10px;
+      border-radius: 10px;
+      border-left: 4px solid var(--or);
+      font-weight: 700;
+    }
+    .toast {
+      position: absolute;
+      left: 50%;
+      top: 128px;
+      transform: translate(-50%, -8px);
+      background: #151822;
+      color: #fff;
+      font-weight: 700;
+      font-size: 14px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      opacity: 0;
+      transition: 0.25s;
+      pointer-events: none;
+      white-space: nowrap;
+    }
+    .toast.show {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
+    .toast.bad {
+      background: #d62839;
+    }
+    .toast.ok {
+      background: var(--or-btn);
+    }
+    .corr {
+      position: absolute;
+      left: 50%;
+      bottom: 22px;
+      transform: translate(-50%, 180%);
+      background: #e63946;
+      color: #fff;
+      font-weight: 800;
+      font-size: 17px;
+      padding: 0 22px;
+      height: 56px;
+      border-radius: 999px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      transition: transform 0.25s;
+      white-space: nowrap;
+    }
+    .corr.show {
+      transform: translate(-50%, 0);
+      animation: pulse 0.9s infinite;
+    }
+    @keyframes pulse {
+      50% {
+        box-shadow: 0 0 0 10px rgba(230, 57, 70, 0.28);
+      }
+    }
+    .flash {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+    .flash.on {
+      animation: fl 0.4s;
+    }
+    @keyframes fl {
+      0% {
+        box-shadow: inset 0 0 0 12px rgba(230, 57, 70, 0.85);
+      }
+      100% {
+        box-shadow: inset 0 0 0 0 rgba(230, 57, 70, 0);
+      }
+    }
+    .screen {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      background: rgba(8, 10, 16, 0.45);
+      transition: opacity 0.3s;
+    }
+    .screen.hide {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .card {
+      background: var(--card);
+      border: 1.5px solid var(--or);
+      border-radius: 24px;
+      padding: 22px;
+      width: min(400px, 100%);
+      max-height: 100%;
+      overflow: auto;
+    }
+    .card h1 {
+      font-size: 34px;
+      line-height: 1.05;
+      margin: 2px 0 8px;
+      font-weight: 800;
+      letter-spacing: -0.5px;
+    }
+    .card h2 {
+      font-size: 22px;
+      line-height: 1.1;
+      margin: 2px 0 8px;
+      font-weight: 800;
+    }
+    .meta {
+      font-size: 13px;
+      color: var(--mute);
+      margin: 0;
+    }
+    .card p {
+      margin: 0 0 4px;
+      font-size: 15px;
+    }
+    .lvl {
+      background: #20242f;
+      border-left: 4px solid var(--or);
+      border-radius: 12px;
+      padding: 10px 12px;
+      margin: 12px 0;
+    }
+    .lvl small {
+      font-size: 12px;
+      color: #ffb27a;
+      font-weight: 700;
+    }
+    .lvl b {
+      display: block;
+      font-size: 16px;
+    }
+    .lvl span {
+      font-size: 13px;
+      color: var(--mute);
+    }
+    .legend {
+      list-style: none;
+      padding: 0;
+      margin: 0 0 12px;
+      display: grid;
+      gap: 8px;
+      font-size: 13.5px;
+      line-height: 1.35;
+    }
+    .legend li {
+      display: grid;
+      grid-template-columns: 26px 1fr;
+      gap: 10px;
+      align-items: center;
+    }
+    .legend li span:last-child {
+      color: #c9ced8;
+    }
+    .legend b {
+      color: var(--ink);
+    }
+    .sw {
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 15px;
+      color: #fff;
+    }
+    .pts {
+      font-size: 12.5px;
+      color: var(--mute);
+      margin: 0 0 14px;
+    }
+    .go {
+      width: 100%;
+      height: 54px;
+      border-radius: 16px;
+      background: var(--or-btn);
+      color: #fff;
+      font-weight: 800;
+      font-size: 17px;
+    }
+    .sec {
+      width: 100%;
+      height: 46px;
+      border-radius: 14px;
+      background: #232836;
+      color: var(--ink);
+      font-weight: 700;
+      margin-top: 8px;
+    }
+    .note {
+      font-size: 12.5px;
+      color: var(--mute);
+      text-align: center;
+      margin: 10px 0 0;
+    }
+    /* End card: light paper look, square edges. */
+    .rcard {
+      background: #fbf7ef;
+      border: 2px solid #1d1f24;
+      border-radius: 0;
+      color: #1d1f24;
+      padding: 12px 14px 10px;
+      text-align: center;
+      box-shadow: 6px 6px 0 rgba(0, 0, 0, 0.35);
+    }
+    .rcard .meta {
+      color: #6f6a60;
+      font-weight: 700;
+      letter-spacing: 0.3px;
+    }
+    .rcard h2 {
+      font-size: 22px;
+      margin: 2px 0 6px;
+      letter-spacing: -0.3px;
+    }
+    .tag {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 700;
+      background: #1d1f24;
+      color: #fbf7ef;
+      padding: 3px 10px;
+    }
+    .tag.pr {
+      background: #ece4d4;
+      color: #5c574e;
+    }
+    .stars {
+      position: relative;
+      display: flex;
+      justify-content: center;
+      align-items: flex-end;
+      gap: 6px;
+      margin: 8px 0 0;
+      height: 34px;
+    }
+    .stars svg {
+      width: 28px;
+      height: 28px;
+      animation: pop 0.45s cubic-bezier(0.2, 1.6, 0.4, 1) both;
+    }
+    .stars svg:nth-child(2) {
+      width: 34px;
+      height: 34px;
+      animation-delay: 0.12s;
+    }
+    .stars svg:nth-child(3) {
+      animation-delay: 0.24s;
+    }
+    .stars .off path {
+      fill: #e6dece;
+      stroke: #cfc5b2;
+    }
+    .stars i {
+      position: absolute;
+      width: 10px;
+      height: 10px;
+      background: #f5b301;
+      clip-path: polygon(
+        50% 0,
+        62% 38%,
+        100% 50%,
+        62% 62%,
+        50% 100%,
+        38% 62%,
+        0 50%,
+        38% 38%
+      );
+      animation: twinkle 1.6s ease-in-out infinite;
+    }
+    @keyframes pop {
+      0% {
+        transform: scale(0);
+      }
+      100% {
+        transform: scale(1);
+      }
+    }
+    @keyframes twinkle {
+      50% {
+        transform: scale(0.4);
+        opacity: 0.4;
+      }
+    }
+    .big {
+      font-size: 42px;
+      font-weight: 800;
+      line-height: 1;
+      letter-spacing: -1px;
+      margin: 4px 0 8px;
+      font-variant-numeric: tabular-nums;
+      color: #1d1f24;
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin: 0 0 8px;
+    }
+    .stat {
+      background: #fff;
+      border: 1.5px solid #e2d8c6;
+      padding: 4px 10px;
+    }
+    .stat b {
+      display: block;
+      font-size: 18px;
+      line-height: 1.25;
+      font-variant-numeric: tabular-nums;
+    }
+    .stat span {
+      display: block;
+      line-height: 1.3;
+      font-size: 12px;
+      color: #6f6a60;
+      font-weight: 700;
+    }
+    .next {
+      background: #ffe7d4;
+      border: 1.5px solid #ffc49a;
+      padding: 5px 10px;
+      margin: 0 0 8px;
+      font-size: 12.5px;
+      line-height: 1.35;
+      color: #6d3a17;
+    }
+    .next b {
+      color: #c94f06;
+    }
+    .rcard .rank {
+      text-align: left;
+      font-size: 13px;
+      font-weight: 800;
+      color: #1d1f24;
+      margin: 0 0 4px;
+    }
+    .board {
+      list-style: none;
+      margin: 0 0 6px;
+      padding: 0;
+      font-size: 13px;
+      text-align: left;
+      border: 1.5px solid #e2d8c6;
+      background: #fff;
+    }
+    .board li {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 3px 8px;
+      border-bottom: 1px solid #efe7d8;
+    }
+    .board li:last-child {
+      border-bottom: 0;
+    }
+    .board li.me {
+      font-weight: 800;
+      background: var(--or);
+      color: #fff;
+    }
+    .board .pos {
+      flex: none;
+      width: 20px;
+      height: 20px;
+      display: grid;
+      place-items: center;
+      font-size: 12px;
+      font-weight: 800;
+      color: #8a8376;
+      font-variant-numeric: tabular-nums;
+    }
+    .board li.me .pos {
+      color: #fff;
+    }
+    /* Top 3: gold, silver, bronze. */
+    .board li.m1:not(.me) {
+      background: #fff4cf;
+    }
+    .board li.m2:not(.me) {
+      background: #eef1f5;
+    }
+    .board li.m3:not(.me) {
+      background: #f9e6d6;
+    }
+    .board li.m1 .pos,
+    .board li.m2 .pos,
+    .board li.m3 .pos {
+      color: #fff;
+      box-shadow: inset 0 -2px 0 rgba(0, 0, 0, 0.22);
+    }
+    .board li.m1 .pos {
+      background: #e3a300;
+    }
+    .board li.m2 .pos {
+      background: #9aa3ae;
+    }
+    .board li.m3 .pos {
+      background: #b8692e;
+    }
+    .board li.me .pos {
+      outline: 1.5px solid #fff;
+    }
+    .board b {
+      font-variant-numeric: tabular-nums;
+    }
+    .board .name {
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .rcard .note {
+      color: #6f6a60;
+      font-size: 12px;
+      margin: 6px 0 0;
+    }
+    .rcard .go {
+      height: 44px;
+      font-size: 16px;
+      border-radius: 0;
+      background: #1f5fd6;
+      box-shadow: inset 0 -4px 0 #16469f;
+    }
+    .rcard .go:hover {
+      background: #2a6ae0;
+    }
+    .rcard .sec {
+      border-radius: 0;
+      background: transparent;
+      border: 1.5px solid #1d1f24;
+      color: #1d1f24;
+      height: 36px;
+      margin-top: 6px;
+    }
+    /* Level 2 briefing: example pictures and the controls. */
+    .ex {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin: 0 0 12px;
+    }
+    .ex figure {
+      margin: 0;
+      background: #20242f;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 2px solid transparent;
+    }
+    .ex figure.ok {
+      border-color: #2fbf71;
+    }
+    .ex figure.bad {
+      border-color: #e63946;
+    }
+    .ex figure.wide {
+      grid-column: 1 / -1;
+    }
+    .ex canvas {
+      /* Not the game canvas: stay in the card, do not cover the screen. */
+      position: static;
+      display: block;
+      width: 100%;
+      height: 104px;
+      cursor: default;
+    }
+    .ex figure.wide canvas {
+      height: 124px;
+    }
+    .ex figcaption {
+      font-size: 12.5px;
+      line-height: 1.3;
+      padding: 6px 8px;
+      color: #c9ced8;
+    }
+    .ex .ok b {
+      color: #5fe39a;
+    }
+    .ex .bad b {
+      color: #ff7b85;
+    }
+    .sw.tlmini {
+      background: #241f14;
+      border: 1.5px solid #d9a52b;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+    }
+    .tlmini i {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #45403a;
+    }
+    .tlmini i.r {
+      background: #ff4d4d;
+      box-shadow: 0 0 5px #ff4d4d;
+    }
+    .btnmini {
+      display: inline-block;
+      background: #e63946;
+      color: #fff;
+      font-weight: 800;
+      border-radius: 999px;
+      padding: 1px 8px;
+      font-size: 12px;
+      white-space: nowrap;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .corr.show,
+      .flash.on,
+      .tl[data-st='r'],
+      .stars svg,
+      .stars i {
+        animation: none;
+      }
+      .hud,
+      .toast,
+      .corr,
+      .screen,
+      .cb,
+      #pbar {
+        transition: none;
+      }
+    }
+    </style>
+  </head>
+  <body>
+    <main class="game" id="game">
+      <canvas id="cv" aria-label="Traffic junction seen from a drone"></canvas>
+      <div class="hud dim" id="hud">
+        <div class="row">
+          <div class="pill sc">
+            <span class="lb">Score</span>
+            <span class="sv"
+              ><b id="score">0</b
+              ><svg
+                width="18"
+                height="20"
+                viewBox="0 0 18 20"
+                aria-hidden="true"
+              >
+                <path d="M9 1l8 9h-5v9H6v-9H1z" fill="#ff6a1a" />
+              </svg></span
+            >
+          </div>
+          <div class="pill tm">
+            <span class="lb" id="plabel">Level 1 · 0/10 fines</span>
+            <div class="track"><i id="pbar"></i></div>
+          </div>
+          <div class="pill cb" id="combo">×1</div>
+          <div class="pill tl" id="tl" data-st="g" hidden>
+            <i class="r"></i><i class="a"></i><i class="g"></i>
+          </div>
+          <button class="mute" id="mute" type="button" aria-label="Mute sound">
+            <svg
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M4 9v6h4l5 4V5L8 9H4z" />
+              <path id="wave" d="M16.5 8.5a5 5 0 0 1 0 7" />
+              <path id="slash" d="M17 9l5 6M22 9l-5 6" style="display:none" />
+            </svg>
+          </button>
+        </div>
+        <div class="rule" id="rulechip">
+          Level 1 · Helmets · Red lights · Litter
+        </div>
+      </div>
+      <div class="toast" id="toast"></div>
+      <button class="corr" id="corr" type="button">
+        <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="2" y="2" width="20" height="20" rx="5" fill="#fff" />
+          <path d="M10 6h4v4h4v4h-4v4h-4v-4H6v-4h4z" fill="#e63946" />
+        </svg>
+        <span id="corrT">Green corridor</span>
+      </button>
+      <div class="flash" id="flash"></div>
+
+      <section class="screen" id="startS">
+        <div class="card">
+          <p class="meta" id="dayline">Shift</p>
+          <h1>Junction Duty</h1>
+          <p>
+            You are on traffic duty. Tap the people who break a rule to fine
+            them.
+          </p>
+          <div class="lvl">
+            <small>Level 1 · Main Street</small
+            ><b id="goalT">Fine 10 rule-breakers</b
+            ><span
+              >No time limit. Be quick and be correct. Level 2 starts after 10
+              fines.</span
+            >
+          </div>
+          <ul class="legend">
+            <li>
+              <span class="sw" style="background:#ff4d4d">!</span
+              ><span
+                ><b>Red light jump.</b>
+                A vehicle crosses the stop line on red.</span
+              >
+            </li>
+            <li>
+              <span class="sw" style="background:#e0a47c"></span
+              ><span><b>No helmet.</b> A scooter rider with a bare head.</span>
+            </li>
+            <li>
+              <span class="sw" style="background:#6fe063">
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                >
+                  <rect
+                    x="7"
+                    y="5"
+                    width="10"
+                    height="15"
+                    rx="2"
+                    fill="#ff3b30"
+                  />
+                </svg>
+              </span><span
+                ><b>Littering.</b>
+                A walker throws trash. Tap the walker, not the trash.</span
+              >
+            </li>
+          </ul>
+          <p class="pts">
+            Correct fine +100, combos up to ×3. Wrong fine −50. Missed −25. Fine
+            only after the rule is broken.
+          </p>
+          <button class="go" id="go" type="button">Start Level 1</button>
+          <p class="note" id="startNote">Loading today's shift…</p>
+        </div>
+      </section>
+
+      <section class="screen hide" id="l2S">
+        <div class="card">
+          <p class="meta">Level 1 complete. Next:</p>
+          <h2>Level 2 · The checkpoint</h2>
+          <p>
+            You stand in the middle lane. Vehicles come to you and slow down
+            near you. Tap a vehicle to fine it.
+          </p>
+          <div class="lvl">
+            <small>Goal</small><b>Fine 10 rule-breakers</b
+            ><span>Your score and combo carry on.</span>
+          </div>
+          <div class="ex">
+            <figure class="ok">
+              <canvas
+                id="exHelmet"
+                aria-label="Scooter rider with a helmet"
+              ></canvas>
+              <figcaption><b>Helmet on.</b> Do not fine.</figcaption>
+            </figure>
+            <figure class="bad">
+              <canvas
+                id="exNoHelmet"
+                aria-label="Scooter rider without a helmet"
+              ></canvas>
+              <figcaption><b>No helmet.</b> Fine.</figcaption>
+            </figure>
+            <figure class="ok">
+              <canvas id="exBelt" aria-label="Driver with a seatbelt"></canvas>
+              <figcaption><b>Seatbelt on.</b> Do not fine.</figcaption>
+            </figure>
+            <figure class="bad">
+              <canvas
+                id="exNoBelt"
+                aria-label="Driver without a seatbelt"
+              ></canvas>
+              <figcaption><b>No seatbelt.</b> Fine.</figcaption>
+            </figure>
+            <figure class="bad wide">
+              <canvas id="exPhone" aria-label="Driver on the phone"></canvas>
+              <figcaption>
+                <b>Phone in hand.</b>
+                Fine. Look for the phone bubble over the car.
+              </figcaption>
+            </figure>
+          </div>
+          <ul class="legend">
+            <li>
+              <span class="sw tlmini"><i class="r"></i><i></i><i></i></span
+              ><span
+                ><b>Red light.</b>
+                The light is in the top bar. A vehicle that crosses the stop
+                line on red: fine.</span
+              >
+            </li>
+            <li>
+              <span class="sw" style="background:#e63946">+</span
+              ><span
+                ><b>Ambulance.</b>
+                When it comes, tap
+                <span class="btnmini">Clear for ambulance</span>. Drivers move
+                out of its lane. A driver who stays in its lane: fine. Never
+                fine the ambulance.</span
+              >
+            </li>
+          </ul>
+          <p class="pts">
+            Correct fine +100, combos up to ×3. Wrong fine −50. Missed −25.
+            Ambulance on time +200, late −100. Fine an ambulance −150.
+          </p>
+          <button class="go" id="l2go" type="button">Start Level 2</button>
+        </div>
+      </section>
+
+      <section class="screen hide" id="endS">
+        <div class="card rcard">
+          <p class="meta" id="rDay">Shift report</p>
+          <h2 id="rTitle">Level 2 complete</h2>
+          <span class="tag" id="rTag">Daily score</span>
+          <div
+            class="stars"
+            id="rStars"
+            role="img"
+            aria-label="3 of 3 stars"
+          ></div>
+          <div class="big" id="rScore">0</div>
+          <div class="stats" id="rStats"></div>
+          <div class="next" id="rNext">
+            <b>You finished Level 1 and Level 2.</b>
+            More levels are coming soon.
+          </div>
+          <p class="rank" id="rRank"></p>
+          <ol class="board" id="rBoard"></ol>
+          <p class="note" id="rStreak" style="margin:0 0 6px"></p>
+          <button class="go" id="again" type="button">
+            Play Level 1 again
+          </button>
+          <button class="sec" id="copy" type="button">Copy result</button>
+          <p class="note">New traffic comes at 00:00 UTC.</p>
+        </div>
+      </section>
+    </main>
+    <script src="game.js" type="module"></script>
+  </body>
+</html>

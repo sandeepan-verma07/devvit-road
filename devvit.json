@@ -15,8 +15,8 @@
   "menu": {
     "items": [
       {
-        "label": "Junction Duty: new daily post",
-        "description": "Create a post for today's Junction Duty shift.",
+        "label": "devvit-road: new daily post",
+        "description": "Create a post for today's devvit-road shift.",
         "location": "subreddit",
         "endpoint": "/internal/on/menu/new-post"
       }

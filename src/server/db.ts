@@ -74,8 +74,9 @@ export async function dbRank(
 }
 
 /**
- * Saves the player's first run of the day. Later runs that day are practice
- * runs and change nothing.
+ * Saves a run of today. The first run starts the day: it sets the streak.
+ * A later run counts only when its score is higher than today's score. Then
+ * the board, today's score and the best score get the new value.
  */
 export async function dbSaveDaily(
   day: string,
@@ -87,8 +88,14 @@ export async function dbSaveDaily(
   const first = await redis.hSetNX(playedKey(day), userId, String(score))
   const before = await dbGetUser(userId)
   if (first !== 1) {
-    const dailyScore = (await dbGetDailyScore(day, userId)) ?? score
-    return {saved: false, dailyScore, stats: before}
+    const old = (await dbGetDailyScore(day, userId)) ?? score
+    if (score <= old) return {saved: false, dailyScore: old, stats: before}
+    const best = Math.max(before.best, score)
+    const stats: UserStats = {...before, best}
+    await redis.hSet(playedKey(day), {[userId]: String(score)})
+    await redis.hSet(userKey(userId), {best: String(best)})
+    await redis.zAdd(boardKey(day), {member: name, score})
+    return {saved: true, dailyScore: score, stats}
   }
 
   const streak =

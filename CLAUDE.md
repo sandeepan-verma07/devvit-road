@@ -1,17 +1,17 @@
-# CLAUDE.md: Junction Duty (Devvit app `devvit-road`)
+# CLAUDE.md: devvit-road (Devvit app `devvit-road`)
 
 Read this file first in every session. It holds the project context, the
 hackathon rules and the open tasks.
 
 ## 1. What this project is
 
-- **Game:** Junction Duty. A daily traffic-warden game that runs inside a
+- **Game:** devvit-road. A daily traffic-warden game that runs inside a
   Reddit post.
 - **Hackathon:** Reddit's Game of the Day Hackathon on Devpost
   (redditgameofday2026.devpost.com).
 - **Owner:** Sandeepan (Reddit u/Own_Berry_3275). Solo entry.
 - **Devvit app name:** `devvit-road`. You cannot change this name. Players
-  see the title "Junction Duty".
+  see the title "devvit-road".
 - **Template:** Devvit **Bare** (Devvit Web, plain TypeScript, esbuild).
 - **Local folder:** `D:\devvit-reddit\devvit-road` (Windows).
 - **Test subreddit:** r/devvit_road_dev. It is **private**. Use it only for
@@ -60,7 +60,7 @@ the developer survey.
 ## 3. Reminders
 
 - [ ] **Make a NEW PUBLIC subreddit for the demo** (for example
-  r/JunctionDuty, fewer than 200 members). r/devvit_road_dev is private.
+  r/devvitroad, fewer than 200 members). r/devvit_road_dev is private.
   Install the app there and make the demo post. A reminder is set for
   7 Dec, 10:00 AM IST.
 - [ ] Rewrite `readme.md` for the judges (it is still the template text).
@@ -90,11 +90,14 @@ Run all commands inside `D:\devvit-reddit\devvit-road`.
 
 ```
 devvit.json            app config: entry points, menu item, install trigger
-public/splash.html     feed card: live junction behind a title card
+public/splash.html     feed card: live road, cream title bar, rules strip, blue start button
 public/game.html       full game screen: HUD, start card, shift report
 src/shared/day.ts      daily shift: dayKey, shift number, seed, rule of the day
 src/shared/api.ts      API types and endpoint names (client and server)
-src/client/engine.ts   game engine: 3D voxel drawing, traffic, rules, scoring, sound
+src/client/engine.ts   game engine: Level 1 drawing and traffic, rules, scoring, sound
+src/client/avatar.ts   Snoovatars: load, cut out head and body, find the head
+src/client/level2.ts   Level 2 front view drawing (FrontView): city, cars, scooter
+src/client/level2game.ts  Level 2 traffic (Street2): checkpoint, rules, lanes
 src/client/game.ts     game screen logic: HUD, menus, calls to the server
 src/client/splash.ts   feed card logic: attract mode, opens the game
 src/client/fetch.ts    fetch helpers
@@ -109,9 +112,12 @@ src/server/server.test.ts  unit tests with an in-memory Redis
   streak and best score, whether they already played, top 10 board, the
   player's Snoovatar URL (`avatar`) and the rider Snoovatar URLs (`riders`:
   the player, then today's and yesterday's top wardens, at most 8 names).
-- `POST /api/score`: the shift result. The first run of the day is the
-  daily score. Later runs are practice and change nothing. The server
-  rejects results that the game cannot produce (`validScore`).
+- `POST /api/score`: the shift result. The client sends every run. The
+  first run of the day sets the streak. A later run counts only when its
+  score is higher: then the board, `played:` and `best` get the new score
+  (`daily: true`). A lower run changes nothing (`daily: false`). The server
+  rejects results that the
+  game cannot produce (`validScore`).
 
 ### Redis keys
 
@@ -130,7 +136,10 @@ once (and goes into the cache for others). A failed lookup is not cached.
 ### Daily logic
 
 - A new shift starts at **00:00 UTC** (5:30 AM IST). Shift #1 = 1 Dec 2026.
-- Seed = YYYYMMDD. All players get the same traffic on one day.
+- Seed = YYYYMMDD (in the API), but the game does not use it for traffic.
+  Every run gets a new random seed (`newSeed()` in game.ts), so the
+  traffic is different each time anyone opens the game (Sandeepan's
+  choice, 5 Dec 2026). The daily board, streak and shift number stay daily.
 - Rule of the day (`RULES` in day.ts) still exists in the API, but the
   `first-view` branch does not use it. Levels set the rules now (see 6).
 - Streak: +1 if the last daily run was yesterday, else it starts at 1.
@@ -148,13 +157,19 @@ once (and goes into the cache for others). A failed lookup is not cached.
 - Colours are picked from Sandeepan's reference image: buildings (left to
   right) orange #ea5a19, indigo #45378d (behind the signal), green #28c313,
   amber #f5ae53, lavender #ada3db, teal #01a394; road #4a4f5d; pavement
-  #d8d1bf; lawn #0d9c11; signal #9a7b29; HUD #262b31 with #b74d27 edges.
+  #d8d1bf; lawn #0d9c11; signal #9a7b29.
   Camera zoom is ×1.3 (close, like the image).
 - Theme (match Sandeepan's reference image): soft look. Bright buildings
   with a dark-to-light gradient on each wall and many lit windows; blurred
   soft shadows; a striped lawn with low-poly cone shrubs, round bushes and
-  flowers (near side only); dark HUD pills with a gradient and orange
-  (#ff6a1a) edges. No shops, no zone labels, no r/devvit banners.
+  flowers (near side only). No shops, no zone labels, no r/devvit banners.
+- **Top bar (HUD)**: flat cream tiles (#fbf7ef), square edges, no borders,
+  no shadows. Row 1: Score, combo (blue when above ×1), traffic light
+  (Level 2 only; dark with a gold frame, red frame and pulse on red),
+  sound. Row 2: the level bar fills with orange; it shows "Level N ·
+  n/10 fines" and the rules of the level (`#rulechip` = `level.rules`).
+  The HUD class is `hb`; do not use `tile` (the instruction score tiles).
+  The combo tile (`#combo`) is always blue.
 - Cars: rounded colour body, white cabin with dark windows, round wheels,
   head and tail lights. Rounded parts use `#rbox`/`#solid` in engine.ts.
 - Scooter (length 36): classic step-through shape. Thick wheels, front
@@ -171,14 +186,19 @@ once (and goes into the cache for others). A failed lookup is not cached.
   only). One person in a yellow hoodie sits on the bench at x = -110 (decor,
   not a target). Arms swing. A litterer holds the throwing arm out 0.7 s.
   Scooter riders do not use `LOOKS`.
-- Level 1 traffic is calm: slow vehicles (car 52, scooter 58, truck 42) and
-  one vehicle every 1.2 to 2.2 s. Never more than 3 of one kind in a row.
+- Level 1 pace (`L1_PACE = 1.25` in engine.ts): vehicles (car 65, scooter
+  72.5, truck 52.5) and walkers move 25% faster than the first design, and
+  one vehicle comes every 0.96 to 1.76 s. Never more than 3 of one kind in
+  a row.
 - Level 1 has few people: at most 3 walkers on the pavements (a new one
-  every 2.6 to 4.2 s, 40% drop litter) and 3 on the zebra. `Level` holds
+  every 2.2 to 3.6 s, 66% drop litter) and 3 on the zebra. Rule-breakers:
+  43% of scooters have no helmet, 24% of scooters and 31% of cars jump the
+  red light (raised twice so players stay busy). `Level` holds
   `walkers`, `crossers`, `walkGap` and `litter`, so later levels can add
   more people.
 - Scooter riders are real **Snoovatars** from the Reddit API (the rules give
-  bonus points for snoovatars). The player's own one rides 1 in 3. We never
+  bonus points for snoovatars). They are picked at random (`#pickAvatar`):
+  the player's own one about 1 in 4, never the same one twice in a row. We never
   draw Snoo by hand. Without Snoovatars (none, not loaded, or blocked), the
   rider is our own chunky rider: helmet with a visor, or a bare head.
 - Snoovatar rider (46 units tall, `AV.h`): the head and body (top 72%) stand on the seat, the bottom
@@ -192,15 +212,75 @@ once (and goes into the cache for others). A failed lookup is not cached.
 
 ### Levels
 
-- **No time limit.** A level ends after `goal` correct fines (L1: 10). Then
-  the result card shows "Level 1 complete", the time and "Level 2 coming
-  soon". Each next level gets a new view/theme and new rules (not defined yet).
-- `LEVEL1` is in engine.ts. The daily seed makes the traffic and the walkers
-  the same for all players on one day. The schedule is endless (`#fill`).
+- **No time limit.** A level ends after `goal` correct fines (10 each).
+  After 10 Level 1 fines, Level 2 starts in the same shift (1.2 s later).
+  First the Level 2 instruction page (`#l2S`) shows: the clock and the
+  traffic wait until the player agrees. Score, combo and the clock carry
+  on. The shift ends
+  after 10 Level 2 fines. `ShiftResult.level` is the last level reached;
+  the end card says "Level N complete".
+- **Instruction pages** (`#startS` for Level 1, `#l2S` for Level 2; class
+  `rcard brief`): the end-card paper look. A swipe carousel (`.swipe`,
+  scroll-snap) with dots; one slide per rule, with Fine / OK pictures
+  drawn by the game's own code, and a score slide. `makeBrief()` in
+  game.ts: the button says "Next" until the last slide was seen, then
+  "Agree · Start Level N". A player who agreed once in this browser gets
+  Agree at once (localStorage `jd-agreed-<screen id>`). `fitCard()` keeps
+  the card on one screen with no scroll.
+  - Level 1 pictures: `drawL1Examples` in engine.ts (red / wait, nohelmet
+    / helmet, litter / clean). It sets a close camera, draws the ground
+    (`#drawGround`, shared with `#drawStatic`) and one example, then puts
+    the game camera and state back.
+  - Level 2 pictures: `drawExample` in level2.ts (helmet, nohelmet, belt,
+    nobelt, phone, and the wide road views red and amb).
+  - `onAvatar` hook: draws the pictures again when a Snoovatar loads.
+- **Landing page** (feed card, `public/splash.html`): square edges.
+  Cream title bar at the top (flat: no border, no shadow)
+  ("devvit-road", shift line, black "Today N wardens" badge, hidden at 0
+  players or offline). At the bottom: black rules strip and a blue
+  "Start today's shift" button that opens the game. This start block has
+  a black edge and a hard shadow.
+- **End card** (`#endS`, class `rcard`): light paper colours, square
+  edges. Meta "Shift #N · Level N", title, tag (saved / new best / practice
+  with today's best), 3 stars (1 star; 2 at 50 % accuracy; 3 at 75 %, with
+  sparkles), big score, Time and Accuracy boxes, the next box, "Today's top
+  wardens (N played)" with the player's row in orange (an extra row when
+  the player is below rank 5) and gold / silver / bronze badges for ranks
+  1–3, blue "Play Level 1 again", "Copy result". The card must fit with no
+  scroll: `fitEnd()` in game.ts sets a CSS zoom (0.6–1) when the screen is
+  too short. Call it after any change to the card's content.
+- `LEVEL1` is in engine.ts. The run seed makes the traffic and the walkers.
+  The schedule is endless (`#fill`).
 - **Level 1 rules:** no helmet (scooter rider with a bare head), red light
   jump (crosses the stop line on red), littering (a walker throws trash; tap
   the walker). Walkers throw only when they are fully on screen.
-- Ambulance and Green corridor: moved to a later level. The code stays.
+- Ambulance and Green corridor: not in Level 1. The L1 code stays.
+- **Level 2 (`LEVEL2`, the checkpoint):** front view from the middle lane of
+  a 3-lane road (1 lane each side), symmetric. Lawns with Level 1 trees and
+  flowers, then shops and towers set back from the road. No walkers, no
+  barricades, no banners. Vehicles come toward the camera and slow down
+  near the player (y < 150), so the drivers are easy to read. Drivers (car,
+  left seat) and scooter riders are Snoovatars; without one, our own driver.
+- **Level 2 randomness** (level2game.ts): vehicle gaps 1.4-2.8 s, with
+  close pairs (0.7-1.1 s) and short pauses (2.8-3.8 s); speed 0.85-1.15 of
+  the usual; green 4.5-7.5 s, red 4-6 s, random start phase; 11 car colours.
+- **Level 2 rules:** phone (driver holds a phone, call waves), no seatbelt
+  (a belted driver shows one plain black strap from the door pillar across
+  the chest to the hip, below the face; the Snoovatar driver is drawn at
+  0.96 of the windscreen height, under the roof, so the whole face shows),
+  no helmet (scooter), red light jump (light in the top bar `#tl`; the stop
+  line on the road shows the light colour; the top-bar light is big, gold
+  framed and pulses on red), blocking the ambulance (an ambulance comes
+  first after 10-22 s, then every 22-38 s, and the "Clear for ambulance" button shows (the #corr
+  button, Level 2 only); after the press, drivers ahead of it move to a
+  side lane; without the press nobody moves and it comes late; a blocker
+  stays after the press and is fined; a fined blocker moves aside).
+  Phone drivers get a big phone and a pulsing phone bubble over the car.
+  Scooter helmets are drawn big (1.3× wide, 1.45× tall, outline, stripe). Phone, belt
+  and helmet count once the vehicle is near (y < 520). The fine stamp shows
+  the plate and the rule, e.g. "AHD-233 · Phone".
+- Level 2 draws the city once into a cached canvas; each frame draws only
+  the traffic. Desktop (landscape) zooms a little closer than phones.
 - Scoring: correct fine +100 × combo (up to ×3), wrong fine −50, missed −25.
   Tapping a rule-breaker before the rule is broken is a wrong fine ("Not
   yet"). Best possible L1 score: 2100.

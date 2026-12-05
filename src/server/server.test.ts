@@ -185,7 +185,7 @@ test('a new avatar of the player shows at once', async () => {
   }
 })
 
-test('first run saves, second run is practice', async () => {
+test('a higher score later today replaces the daily score', async () => {
   const first = (await (await postScore(goodScore())).json()) as ScoreRsp
   assert.equal(first.daily, true)
   assert.equal(first.dailyScore, 640)
@@ -194,18 +194,30 @@ test('first run saves, second run is practice', async () => {
   assert.equal(first.players, 1)
   assert.deepEqual(first.top, [{name: 'warden', score: 640}])
 
-  const again = (await (
+  const lower = (await (
+    await postScore({...goodScore(), score: 300})
+  ).json()) as ScoreRsp
+  assert.equal(lower.daily, false)
+  assert.equal(lower.dailyScore, 640)
+  assert.deepEqual(lower.top, [{name: 'warden', score: 640}])
+
+  const higher = (await (
     await postScore({...goodScore(), score: 900, ok: 9})
   ).json()) as ScoreRsp
-  assert.equal(again.daily, false)
-  assert.equal(again.dailyScore, 640)
+  assert.equal(higher.daily, true)
+  assert.equal(higher.dailyScore, 900)
+  assert.equal(higher.best, 900)
+  assert.equal(higher.streak, 1)
+  assert.equal(higher.players, 1)
+  assert.deepEqual(higher.top, [{name: 'warden', score: 900}])
 
   const init = (await (
     await fetch(`${serverURL}/${Endpoint.Init}`)
   ).json()) as InitRsp
   assert.equal(init.played, true)
+  assert.equal(init.dailyScore, 900)
   assert.equal(init.streak, 1)
-  assert.equal(init.best, 640)
+  assert.equal(init.best, 900)
 })
 
 test('streak grows after a run yesterday', async () => {

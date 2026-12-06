@@ -96,6 +96,10 @@ src/shared/day.ts      daily shift: dayKey, shift number, seed, rule of the day
 src/shared/api.ts      API types and endpoint names (client and server)
 src/client/engine.ts   game engine: Level 1 drawing and traffic, rules, scoring, sound
 src/client/avatar.ts   Snoovatars: load, cut out head and body, find the head
+src/client/peds.ts     pedestrian sprite sheets: frame data, load, draw
+src/client/cars.ts     Level 1 car sprites: load, draw (pinned to the tyres)
+public/cars/           Level 1 car sprites (WebP, back view, 5 colours)
+public/peds/           pedestrian sprite sheets (WebP, 16:9, 4 frames each)
 src/client/level2.ts   Level 2 front view drawing (FrontView): city, cars, scooter
 src/client/level2game.ts  Level 2 traffic (Street2): checkpoint, rules, lanes
 src/client/level3.ts   Level 3 highway drawing (HighwayView extends FrontView): grass, truck, fire engine, speed roundel
@@ -174,20 +178,39 @@ once (and goes into the cache for others). A failed lookup is not cached.
   The combo tile (`#combo`) is always blue.
 - Cars: rounded colour body, white cabin with dark windows, round wheels,
   head and tail lights. Rounded parts use `#rbox`/`#solid` in engine.ts.
+- **Level 1 car sprites** (`src/client/cars.ts`, `public/cars/*.webp`,
+  branch `humans-change`, 6 Dec 2026): the back view (drives up-right) from
+  Sandeepan's 360° car sheet, cut out with nothing redrawn. 5 body colours:
+  blue (as drawn), red, pink, green, yellow (sampled from his car images).
+  `BY_HEX` maps the `CARC` colours to a sprite colour. `#spriteCar` pins the
+  near-side tyre contact points (`CAR_FRONT_TYRE`, `CAR_REAR_TYRE` of the
+  length) to the car's place in the lane; the picture turns about 8° so the
+  wheels follow the lane (sheet 29°, road 37°). Until the sprites load (or
+  if one fails), `#drawCar` draws the old car. Scooters, the truck and the
+  ambulance are still drawn. Levels 2 and 3 do not use these sprites.
 - Scooter (length 36): classic step-through shape. Thick wheels, front
   fender, leg shield that leans back, handlebar with grips and 2 mirrors,
   headlight, low floorboard with a mat, rear body high off the road with a
   sloping tail, tail light, number plate, long seat. Colours from
   `SCOOTERS` (white with a red seat is most common).
-- Pedestrians (walkers and zebra crossers) follow Sandeepan's pedestrian
-  sheet (`LOOKS` in engine.ts, 9 designs): chunky body, big rounded-cube
-  head (size set by `HEAD`, now 1.22) with dot eyes, short brows and a small mouth, simple hair (short,
-  ponytail with a red tie, bun, curly), jacket over a white T-shirt, hoodie
-  (hood down or up) or sweater, backpacks, jeans or dark trousers, sneakers
-  with white soles. The ponytail girl walks a tan dog on a leash (pavement
-  only). One person in a yellow hoodie sits on the bench at x = -110 (decor,
-  not a target). Arms swing. A litterer holds the throwing arm out 0.7 s.
-  Scooter riders do not use `LOOKS`.
+- Pedestrians (walkers, zebra crossers, bench sitters) are **sprites** cut
+  from Sandeepan's sprite sheets (`src/client/peds.ts`, images in
+  `public/peds/*.webp`, branch `humans-change`, 6 Dec 2026). 6 characters
+  (`sp` 1-6 on each `Ped`). Each sheet is 16:9 with 4 equal frames:
+  `p<N>_walk_<DIR>` (walk cycle), `p<N>_sit` (SE, SW, NE, NW),
+  `p<N>_throw` (SW left, SW right, NE left, NE right), `dog_SW`, `dog_NE`.
+  DIR comes from the walk direction (`dirOf`): SE / SW face the camera,
+  NE / NW face away. The walk frame follows the distance walked (`ph`,
+  `STEP` = 16 units per cycle), so feet do not slide. A litterer shows the
+  throw frame (arm toward the lawn or the buildings) and stands still for
+  `THROW_T` = 0.7 s. Dog walkers (bun girl or blue jacket) get the dog
+  sprite and a leash from the hand to the collar. Sitters (`SITTERS`):
+  benches x = -250, -110, 150, back view; `#drawBench` draws seat, sitter,
+  then the bench back over the hips. The white paper and baked shadows are
+  keyed out; the game draws its own soft shadow. Person height = 30 world
+  units (`BODY_Z`). Until the sprites load (or if one fails), the old drawn
+  people (`LOOKS`, `#person`) are used. The sprite tools (cut, re-pose,
+  dog) are outside the repo. Scooter riders do not use these sprites.
 - Level 1 pace (`L1_PACE = 1.25` in engine.ts): vehicles (car 65, scooter
   72.5, truck 52.5) and walkers move 25% faster than the first design, and
   one vehicle comes every 0.96 to 1.76 s. Never more than 3 of one kind in

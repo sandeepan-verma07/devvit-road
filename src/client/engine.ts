@@ -26,10 +26,30 @@
  */
 
 import {type Avatar, loadImage, makeAvatar} from './avatar.ts'
+import {
+  CAR_FRONT_TYRE,
+  CAR_REAR_TYRE,
+  carsReady,
+  drawCarSprite,
+  loadCars,
+} from './cars.ts'
 import {drawExample, FrontView, type L2Example} from './level2.ts'
 import {Street2, type V2} from './level2game.ts'
 import {drawExample3, HighwayView, type L3Example} from './level3.ts'
 import {Highway3, type V3} from './level3game.ts'
+import {
+  BODY_Z,
+  type Dir,
+  DOG_STEP,
+  DOG_Z,
+  dogScale,
+  drawSheet,
+  loadPeds,
+  PED_SETS,
+  pedScale,
+  pedsReady,
+  STEP,
+} from './peds.ts'
 
 export type {Avatar}
 
@@ -82,8 +102,10 @@ type Ped = {
   y: number
   vx: number
   vy: number
-  /** Design from the pedestrian sheet. */
+  /** Drawn design: used until the sprites load (and if they fail). */
   lk: Look
+  /** Sprite set from the sprite sheets (1 to PED_SETS). */
+  sp: number
   /** True for a walker with a dog on a leash. */
   dog: boolean
   /** True for people on the zebra. They are not tap targets. */
@@ -94,7 +116,7 @@ type Ped = {
   tx: number
   hit: string | null
   fined: boolean
-  /** Walk-cycle phase. */
+  /** World units walked: picks the walk-cycle frame. */
   ph: number
   /** Clock time of the throw, for the throwing arm. -1 = no throw yet. */
   thr: number
@@ -413,6 +435,17 @@ const SITTER: {x: number; y: number; lk: Look} = {
   y: 98.5,
   lk: LOOKS[5] as Look,
 }
+/**
+ * Bench sitters drawn from the sprite sheets (decor, not targets). The
+ * benches face the road, so we see their backs: f = 3 (NW) or 2 (NE).
+ */
+const SITTERS: readonly {x: number; sp: number; f: number}[] = [
+  {x: -250, sp: 4, f: 3},
+  {x: -110, sp: 1, f: 3},
+  {x: 150, sp: 6, f: 2},
+]
+/** How long a walker holds the throwing arm out (and stands still). */
+const THROW_T = 0.7
 
 /** Shades a hex colour and returns hex (for parts that shade again). */
 function tone(hex: string, f: number): string {
@@ -460,6 +493,12 @@ const LIGHT_OFF: Record<Light, string> = {
 }
 
 const yrOf = (x: number, y: number): number => x * SY + y * CY
+/**
+ * Sprite direction of a walker: toward the camera (S) or away (N), then
+ * right (E) or left (W) on screen.
+ */
+const dirOf = (vx: number, vy: number): Dir =>
+  `${yrOf(vx, vy) > 0 ? 'S' : 'N'}${vx * CY - vy * SY > 0 ? 'E' : 'W'}`
 const pick = <T>(arr: readonly T[], r: number): T =>
   arr[Math.min(arr.length - 1, Math.floor(r * arr.length))] as T
 
@@ -734,6 +773,9 @@ export class Junction {
     this.#ro.observe(box)
     this.#resize()
     canvas.addEventListener('pointerdown', ev => this.#tap(ev))
+    // Pedestrian and car sprites: the drawn ones stay until they load.
+    loadPeds(() => this.#hooks.onAvatar?.())
+    loadCars(() => this.#hooks.onAvatar?.())
     this.#last = performance.now()
     this.#raf = requestAnimationFrame(t => this.#frame(t))
   }
@@ -934,6 +976,7 @@ export class Junction {
         vx: 1,
         vy: 0,
         lk: LOOKS[kind === 'litter' ? 2 : 0] as Look,
+        sp: kind === 'litter' ? 5 : 3,
         dog: false,
         cross: false,
         lit: kind === 'litter' ? 2 : 0,
@@ -1386,6 +1429,8 @@ export class Junction {
     const y = near ? 78 + P() * 10 : -88 + P() * 10
     const speed = (20 + P() * 10) * L1_PACE
     const lk = pick(LOOKS, P())
+    // Dog walkers are the bun girl or the blue jacket.
+    const sp = lk.dog ? (P() < 0.5 ? 4 : 3) : 1 + Math.floor(P() * PED_SETS)
     const lit = canLitter && P() < this.#level.litter ? 1 : 0
     const tx = 40 + P() * 200
     this.#peds.push({
@@ -1395,13 +1440,14 @@ export class Junction {
       vx: speed * dir,
       vy: 0,
       lk,
+      sp,
       dog: !!lk.dog,
       cross: false,
       lit,
       tx,
       hit: null,
       fined: false,
-      ph: P() * 6,
+      ph: P() * STEP,
       thr: -1,
       bb: null,
     })
@@ -1427,13 +1473,14 @@ export class Junction {
           vx: 0,
           vy: (34 + P() * 8) * dn,
           lk: pick(LOOKS, P()),
+          sp: 1 + Math.floor(P() * PED_SETS),
           dog: false,
           cross: true,
           lit: 0,
           tx: 0,
           hit: null,
           fined: false,
-          ph: P() * 6,
+          ph: P() * STEP,
           thr: -1,
           bb: null,
         })
@@ -1449,8 +1496,12 @@ export class Junction {
         this.#addWalker(null)
     }
     for (const p of this.#peds) {
-      p.x += p.vx * dt
-      p.y += p.vy * dt
+      // A walker stands still while the throwing arm is out.
+      if (p.thr < 0 || this.clk - p.thr >= THROW_T) {
+        p.x += p.vx * dt
+        p.y += p.vy * dt
+        p.ph += Math.hypot(p.vx, p.vy) * dt
+      }
       if (p.lit === 1 && Math.abs(p.x) < p.tx && this.#onScreen(p.bb))
         this.#throwLitter(p)
     }
@@ -2253,9 +2304,13 @@ export class Junction {
 
   #drawBench([x, y]: Pt): void {
     this.#box(x - 10, y - 3, x + 10, y + 3, 4, 6, '#70563d')
-    this.#box(x - 10, y + 2, x + 10, y + 4, 6, 12, '#70563d')
     this.#box(x - 9, y - 2, x - 7, y + 2, 0, 4, '#444444')
     this.#box(x + 7, y - 2, x + 9, y + 2, 0, 4, '#444444')
+    // A sprite sitter sits between the seat and the bench back, so the
+    // back covers the hips.
+    const s = pedsReady() ? SITTERS.find(s => s.x === x) : undefined
+    if (s) this.#spriteSitter(s)
+    this.#box(x - 10, y + 2, x + 10, y + 4, 6, 12, '#70563d')
   }
 
   #rot(lx: number, ly: number): Pt {
@@ -2502,6 +2557,18 @@ export class Junction {
     this.#wheel(v, n - 9, w - 1)
   }
 
+  /**
+   * A Level 1 car from the car sprites: the tyre contact points on the near
+   * (right) side are pinned to the car's place in the lane.
+   */
+  #spriteCar(v: Veh): void {
+    const y = laneY(v.lane) + (v.w / 2) * 0.85
+    const rear = this.#P(v.s - v.len * CAR_REAR_TYRE, y, 0)
+    const front = this.#P(v.s - v.len * CAR_FRONT_TYRE, y, 0)
+    const bb = drawCarSprite(this.#g, v.col, rear, front)
+    if (bb) this.#unite(v, bb)
+  }
+
   #drawV(v: Veh): void {
     v.bb = null
     const w = v.w / 2
@@ -2515,8 +2582,10 @@ export class Junction {
       col: string,
       side?: string,
     ): void => this.#vb(v, a0, a1, c0, c1, z0, z1, col, side)
-    if (v.kind === 'car') this.#drawCar(v)
-    else if (v.kind === 'bike') this.#drawScooter(v)
+    if (v.kind === 'car') {
+      if (carsReady()) this.#spriteCar(v)
+      else this.#drawCar(v)
+    } else if (v.kind === 'bike') this.#drawScooter(v)
     else if (v.kind === 'truck') {
       for (const a of [9, 34, v.len - 9]) this.#wheel(v, a, -w + 1, 4.2)
       this.#vr(v, 0, 19, -w, w, 3, 24, 4, '#ff7a21', undefined, 1)
@@ -2699,24 +2768,8 @@ export class Junction {
   /** A walker or a zebra crosser. */
   #drawPed(p: Ped): void {
     p.bb = null
-    const fx = p.cross ? 0 : Math.sign(p.vx) || 1
-    const fy = p.cross ? Math.sign(p.vy) || 1 : 0
-    const sw = Math.sin(this.clk * 8 + p.ph) * 2.2
-    // Throwing arm: on the side the litter flies to (lawn or buildings).
-    const throwing = p.thr >= 0 && this.clk - p.thr < 0.7
-    const toward = p.y > 0 ? 1 : -1
-    const throwSide = throwing ? Math.sign(fx * toward) || 1 : 0
-    if (!p.dog) {
-      this.#person(p, p.x, p.y, fx, fy, p.lk, sw, false, throwSide, null)
-    } else {
-      const [dx, dy] = this.#dogAt(p)
-      // The dog is drawn first when it is farther from the camera.
-      const dogFirst = yrOf(dx, dy) < yrOf(p.x, p.y)
-      if (dogFirst) this.#dog(dx, dy, fx)
-      const hand = this.#person(p, p.x, p.y, fx, fy, p.lk, sw, false, 0, dy)
-      if (!dogFirst) this.#dog(dx, dy, fx)
-      this.#leash(hand, [dx + fx * 2.6, dy, 6.6])
-    }
+    if (pedsReady()) this.#spritePed(p)
+    else this.#drawnPed(p)
     if (p.fined) {
       const z = 34 + Math.sin(this.clk * 8) * 1.5
       this.#unite(
@@ -2733,6 +2786,95 @@ export class Junction {
         ),
       )
     }
+  }
+
+  /**
+   * A walker or a crosser from the sprite sheets: the walk-cycle frame
+   * follows the distance walked, so the feet do not slide. A litterer
+   * shows the throw frame with the arm toward the litter. A dog walker
+   * gets the dog sprite and a leash from the hand to the collar.
+   */
+  #spritePed(p: Ped): void {
+    const g = this.#g
+    const dir = dirOf(p.vx, p.vy)
+    const throwing = p.thr >= 0 && this.clk - p.thr < THROW_T
+    const step = Math.floor((p.ph / STEP) * 4) % 4
+    // The body is a little higher when one leg passes the other.
+    const bob = !throwing && step % 2 ? 0.7 : 0
+    const [bx, by] = this.#P(p.x, p.y, bob)
+    const sc = pedScale(this.#P(p.x, p.y, 0)[1], this.#P(p.x, p.y, BODY_Z)[1])
+    // Arm on the screen side the litter flies to: right = lawn (near
+    // pavement), left = buildings (far pavement). Walkers face SW or NE.
+    const sheet = throwing ? `p${p.sp}_throw` : `p${p.sp}_walk_${dir}`
+    const fi = throwing ? (dir === 'SW' ? 0 : 2) + (p.y > 0 ? 1 : 0) : step
+    if (!p.dog) {
+      const d = drawSheet(g, sheet, fi, bx, by, sc)
+      if (d) p.bb = d.bb
+      return
+    }
+    const [dx, dy] = this.#dogAt(p)
+    const view = dir === 'SW' ? 'dog_SW' : 'dog_NE'
+    const dfi = Math.floor((p.ph / DOG_STEP) * 4) % 4
+    const [gx, gy] = this.#P(dx, dy, 0)
+    const dsc = dogScale(view, dfi, gy, this.#P(dx, dy, DOG_Z)[1])
+    const dogDraw = () => drawSheet(g, view, dfi, gx, gy, dsc)
+    // The dog is drawn first when it is farther from the camera.
+    const dogFirst = yrOf(dx, dy) < yrOf(p.x, p.y)
+    const dog1 = dogFirst ? dogDraw() : null
+    const d = drawSheet(g, sheet, fi, bx, by, sc)
+    const dog2 = dogFirst ? null : dogDraw()
+    if (!d) return
+    p.bb = d.bb
+    const collar = (dog1 ?? dog2)?.hl
+    if (!collar) return
+    // The hand on the dog's side holds the leash.
+    const mid = (d.bb[0] + d.bb[2]) / 2
+    const hand = (collar[0] > mid ? d.hr : d.hl) ?? d.hr ?? d.hl
+    if (!hand) return
+    const k = this.#scaleAt(dx, dy, 6)
+    g.strokeStyle = '#2b2f3a'
+    g.lineWidth = Math.max(1, 0.5 * k)
+    g.lineCap = 'round'
+    g.beginPath()
+    g.moveTo(hand[0], hand[1])
+    // A soft sag, like the drawn leash.
+    g.quadraticCurveTo(
+      (hand[0] + collar[0]) / 2,
+      Math.max(hand[1], collar[1]) + 2 * k,
+      collar[0],
+      collar[1],
+    )
+    g.stroke()
+  }
+
+  /** The drawn walker (before the sprites load, or if they fail). */
+  #drawnPed(p: Ped): void {
+    const fx = p.cross ? 0 : Math.sign(p.vx) || 1
+    const fy = p.cross ? Math.sign(p.vy) || 1 : 0
+    const sw = Math.sin(this.clk * 8 + p.ph) * 2.2
+    // Throwing arm: on the side the litter flies to (lawn or buildings).
+    const throwing = p.thr >= 0 && this.clk - p.thr < THROW_T
+    const toward = p.y > 0 ? 1 : -1
+    const throwSide = throwing ? Math.sign(fx * toward) || 1 : 0
+    if (!p.dog) {
+      this.#person(p, p.x, p.y, fx, fy, p.lk, sw, false, throwSide, null)
+    } else {
+      const [dx, dy] = this.#dogAt(p)
+      // The dog is drawn first when it is farther from the camera.
+      const dogFirst = yrOf(dx, dy) < yrOf(p.x, p.y)
+      if (dogFirst) this.#dog(dx, dy, fx)
+      const hand = this.#person(p, p.x, p.y, fx, fy, p.lk, sw, false, 0, dy)
+      if (!dogFirst) this.#dog(dx, dy, fx)
+      this.#leash(hand, [dx + fx * 2.6, dy, 6.6])
+    }
+  }
+
+  /** A bench sitter from the sprite sheets: hips on the seat (z 6). */
+  #spriteSitter(s: (typeof SITTERS)[number]): void {
+    const y = SITTER.y
+    const [bx, by] = this.#P(s.x, y, 6)
+    const sc = pedScale(this.#P(s.x, y, 0)[1], this.#P(s.x, y, BODY_Z)[1])
+    drawSheet(this.#g, `p${s.sp}_sit`, s.f, bx, by, sc)
   }
 
   /**
@@ -3338,7 +3480,11 @@ export class Junction {
         this.#softShadow(dx - 4, dy - 2, dx + 4, dy + 2)
       }
     }
-    this.#softShadow(SITTER.x - 4, SITTER.y - 6, SITTER.x + 4, SITTER.y + 2)
+    if (pedsReady())
+      for (const s of SITTERS)
+        this.#softShadow(s.x - 4, SITTER.y - 6, s.x + 4, SITTER.y + 2)
+    else
+      this.#softShadow(SITTER.x - 4, SITTER.y - 6, SITTER.x + 4, SITTER.y + 2)
     this.#rings()
     this.#streaks()
 
@@ -3360,23 +3506,25 @@ export class Junction {
       objs.push([yrOf(p[0], p[1] + 2), () => this.#drawLamp(p)])
     for (const p of BENCHES)
       objs.push([yrOf(p[0], p[1] + 4), () => this.#drawBench(p)])
-    // The person on the bench sits after the bench is drawn. Not a target.
-    objs.push([
-      yrOf(SITTER.x, SITTER.y + 4) + 0.01,
-      () =>
-        this.#person(
-          {bb: null},
-          SITTER.x,
-          SITTER.y,
-          0,
-          -1,
-          SITTER.lk,
-          0,
-          true,
-          0,
-          null,
-        ),
-    ])
+    // The drawn person on the bench sits after the bench is drawn (sprite
+    // sitters are drawn by #drawBench). Not a target.
+    if (!pedsReady())
+      objs.push([
+        yrOf(SITTER.x, SITTER.y + 4) + 0.01,
+        () =>
+          this.#person(
+            {bb: null},
+            SITTER.x,
+            SITTER.y,
+            0,
+            -1,
+            SITTER.lk,
+            0,
+            true,
+            0,
+            null,
+          ),
+      ])
     objs.sort((a, b) => a[0] - b[0])
     for (const [, draw] of objs) draw()
     this.#drawTrails()

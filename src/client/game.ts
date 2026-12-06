@@ -11,6 +11,7 @@ import {
 import {fetchInit, fetchScore} from './fetch.ts'
 import type {L2Example} from './level2.ts'
 import {type L3Example, LIMITS} from './level3.ts'
+import {type CheerKey, GameAudio} from './sound.ts'
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => {
   const el = document.getElementById(id)
@@ -64,13 +65,23 @@ const engine = new Junction($<HTMLCanvasElement>('cv'), $('game'), {
  * Cheers for a player who does well. One comes at random. Each has the
  * words the voice says.
  */
-const CHEERS: readonly [string, string][] = [
-  ['BRAVO!', 'Bravo!'],
-  ['LessGo!!', "Let's go!"],
-  ['Well Done!', 'Well done!'],
-  ['Nailed It!', 'Nailed it!'],
-  ['GOATed!', 'Goated!'],
+/**
+ * Cheers: on-screen text, the words for the device voice, and the recorded
+ * voice (public/sounds/<key>.mp3). Only cheers with a recording are used,
+ * so the voice always matches. GOATed! comes back when it has a recording:
+ * add public/sounds/goated.mp3, then its key here and in sound.ts.
+ */
+const ALL_CHEERS: readonly [string, string, CheerKey | null][] = [
+  ['BRAVO!', 'Bravo!', 'bravo'],
+  ['LessGo!!', "Let's go!", 'letsgo'],
+  ['Well Done!', 'Well done!', 'welldone'],
+  ['Nailed It!', 'Nailed it!', 'nailedit'],
+  ['GOATed!', 'Goated!', null],
 ]
+const CHEERS = ALL_CHEERS.filter(c => c[2] !== null)
+/** Background music and the recorded cheer voices. */
+const audio = new GameAudio()
+audio.prefetch()
 let lastCheer = -1
 
 /** An English voice of the device, picked once the voices are loaded. */
@@ -160,10 +171,11 @@ function cheer(): void {
   let i = Math.floor(Math.random() * CHEERS.length)
   if (i === lastCheer) i = (i + 1) % CHEERS.length
   lastCheer = i
-  const [text, words] = CHEERS[i] ?? ['BRAVO!', 'Bravo!']
+  const [text, words, key] = CHEERS[i] ?? ['BRAVO!', 'Bravo!', 'bravo']
   const el = $('cheer')
   el.textContent = text
-  say(words)
+  // The recorded voice; the device voice only if the recording is missing.
+  if (!key || !audio.cheer(key)) say(words)
   // Restart the animation.
   el.classList.remove('show')
   void el.offsetWidth
@@ -233,6 +245,14 @@ function newSeed(): number {
 function start(): void {
   engine.unlockAudio()
   primeVoice()
+  // Music and recorded voices use the engine's audio context; the sound
+  // effects go through the music player, so a cheer voice can quiet them.
+  const ac = engine.audioContext
+  if (ac) {
+    engine.setSfxOut(audio.attach(ac))
+    audio.setMuted(engine.muted)
+    audio.startMusic()
+  }
   dailyRun = !played
   // New random traffic on every run and every open (all levels).
   engine.startShift(newSeed())
@@ -626,6 +646,7 @@ $('again').addEventListener('click', start)
 $('corr').addEventListener('click', () => engine.pressCorridor())
 $('mute').addEventListener('click', () => {
   engine.muted = !engine.muted
+  audio.setMuted(engine.muted)
   $('wave').style.display = engine.muted ? 'none' : ''
   $('slash').style.display = engine.muted ? '' : 'none'
   $('mute').setAttribute(
@@ -651,9 +672,10 @@ addEventListener('resize', () => {
   fitCard('l3S')
   fitEnd()
 })
-document.addEventListener('visibilitychange', () =>
-  engine.setPaused(document.hidden),
-)
+document.addEventListener('visibilitychange', () => {
+  engine.setPaused(document.hidden)
+  audio.setHidden(document.hidden)
+})
 
 requestAnimationFrame(hud)
 void load()

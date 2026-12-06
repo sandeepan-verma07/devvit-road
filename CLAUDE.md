@@ -98,6 +98,8 @@ src/client/engine.ts   game engine: Level 1 drawing and traffic, rules, scoring,
 src/client/avatar.ts   Snoovatars: load, cut out head and body, find the head
 src/client/peds.ts     pedestrian sprite sheets: frame data, load, draw
 src/client/cars.ts     Level 1 car sprites: load, draw (pinned to the tyres)
+src/client/sound.ts    music loop and recorded cheer voices (Web Audio)
+public/sounds/         music.mp3 and the cheer voices (MP3)
 public/cars/           Level 1 car sprites (WebP, back view, 5 colours)
 public/peds/           pedestrian sprite sheets (WebP, 16:9, 4 frames each)
 src/client/level2.ts   Level 2 front view drawing (FrontView): city, cars, scooter
@@ -359,13 +361,23 @@ once (and goes into the cache for others). A failed lookup is not cached.
   −4°, pop in, float up, fade: fully shown about 2 s (2.4 s with the
   fade). `#cheer` in game.html, `cheer()` in game.ts, engine hook
   `onCheer`. Reduced motion: fade only.
-  The phrase is also said aloud with the device's own voice (Web Speech
-  API, `say()` in game.ts): "Bravo!", "Let's go!", "Well done!", "Nailed
-  it!", "Goated!". Silent when the sound is muted or the device has no
-  voice. No audio files. The start button unlocks the voice
-  (`primeVoice`); voices on the device are picked before online voices.
-  When the voice fails, the browser console shows "[cheer voice]" and
-  the reason (for example "synthesis-failed. Voices: 0").
+  The phrase is said with Sandeepan's **recorded voice**
+  (`public/sounds/bravo|letsgo|welldone|nailedit.mp3`, branch
+  `audio-changes`, 6 Dec 2026). The clips are cut so the word starts at
+  the first sample, and are the same loudness. The voice starts 0.15 s
+  after the phrase starts to pop in (`VOICE_DELAY` in sound.ts), so it
+  plays while the word is on screen, not before or after. Only cheers with
+  a recording are used: GOATed! waits for `goated.mp3` (`ALL_CHEERS` in
+  game.ts). If a recording does not load, the device voice (`say()`, Web
+  Speech API) says the phrase instead, as before.
+- **Sound** (`src/client/sound.ts`, `GameAudio`, on the engine's
+  AudioContext): background music `public/sounds/music.mp3` (Sandeepan's
+  track, made into a 27 s seamless loop) plays quietly (`MUSIC_VOL` 0.22)
+  from the start button. While a cheer voice plays, the music and the
+  game's sound effects (`setSfxOut`) are silent, then the music fades back
+  in (0.6 s). The mute button mutes all. Sound stops while the page is
+  hidden. Files download at page open (`prefetch`); the feed card loads no
+  sound.
 - Scoring: correct fine +100 × combo (up to ×3), wrong fine −50, missed −25.
   Tapping a rule-breaker before the rule is broken is a wrong fine ("Not
   yet"). Best possible L1 score: 2100.

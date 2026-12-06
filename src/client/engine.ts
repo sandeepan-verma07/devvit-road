@@ -697,6 +697,8 @@ export class Junction {
   #sirenT = 0
   #sirenHi = false
   #audio: AudioContext | null = null
+  /** Where the sound effects go (sound.ts mutes it under a cheer voice). */
+  #sfxOut: AudioNode | null = null
   #paused = false
   /** Level 2 traffic and its front view. */
   readonly #street: Street2
@@ -1046,6 +1048,16 @@ export class Junction {
   /** Level 3: the emergency vehicle on the road (for the button text). */
   get emergency(): 'amb' | 'fire' {
     return this.#hw.emergency ?? this.#emKind
+  }
+
+  /** The audio context, once unlockAudio has made it. */
+  get audioContext(): AudioContext | null {
+    return this.#audio
+  }
+
+  /** Sends the sound effects through this node (null: straight out). */
+  setSfxOut(node: AudioNode | null): void {
+    this.#sfxOut = node
   }
 
   /** Creates the audio context. Call it from a click handler. */
@@ -1747,7 +1759,7 @@ export class Junction {
       g.gain.setValueAtTime(vol, t)
       g.gain.exponentialRampToValueAtTime(0.0001, t + d)
       o.connect(g)
-      g.connect(ac.destination)
+      g.connect(this.#sfxOut ?? ac.destination)
       o.start(t)
       o.stop(t + d + 0.03)
     } catch {

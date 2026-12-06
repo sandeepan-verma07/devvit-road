@@ -9,7 +9,7 @@ hackathon rules and the open tasks.
   Reddit post.
 - **Hackathon:** Reddit's Game of the Day Hackathon on Devpost
   (redditgameofday2026.devpost.com).
-- **Owner:** Sandeepan (Reddit u/Own_Berry_3275). Solo entry.
+- **Owner:** Sandeepan (Reddit u/Own_Berry_3275). Team entry: Sandeepan and Gargi.
 - **Devvit app name:** `devvit-road`. You cannot change this name. Players
   see the title "devvit-road".
 - **Template:** Devvit **Bare** (Devvit Web, plain TypeScript, esbuild).
@@ -387,7 +387,7 @@ once (and goes into the cache for others). A failed lookup is not cached.
   −4°, pop in, float up, fade: fully shown about 2 s (2.4 s with the
   fade). `#cheer` in game.html, `cheer()` in game.ts, engine hook
   `onCheer`. Reduced motion: fade only.
-  The phrase is said with Sandeepan's **recorded voice**
+  The phrase is said with Gargi's **recorded voice**
   (`public/sounds/bravo|letsgo|welldone|nailedit.mp3`, branch
   `audio-changes`, 6 Dec 2026). The clips are cut so the word starts at
   the first sample, and are the same loudness. The voice starts 0.15 s
@@ -397,8 +397,8 @@ once (and goes into the cache for others). A failed lookup is not cached.
   game.ts). If a recording does not load, the device voice (`say()`, Web
   Speech API) says the phrase instead, as before.
 - **Sound** (`src/client/sound.ts`, `GameAudio`, on the engine's
-  AudioContext): background music `public/sounds/music.mp3` (Sandeepan's
-  track, made into a 27 s seamless loop) plays quietly (`MUSIC_VOL` 0.22)
+  AudioContext): background music `public/sounds/music.mp3` (generated
+  with ElevenLabs, made into a 27 s seamless loop) plays quietly (`MUSIC_VOL` 0.22)
   from the moment the page opens (the Level 1 instructions). Browsers that
   block sound until a tap start it at the first tap or key press. While a cheer voice plays, the music and the
   game's sound effects (`setSfxOut`) are silent, then the music fades back

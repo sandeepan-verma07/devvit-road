@@ -48,7 +48,7 @@ Tips:
 - **Personal best** is saved for each player.
 - Your first run of the day sets your streak. Later runs count only when they beat your score of the day.
 - The result card has a **Copy result** button, so you can share your score in the comments.
-- Traffic is random on every run, so no two shifts are the same.
+- **Fresh content every shift:** the traffic is generated at random on every run, so each shift is a new set of rule-breakers to spot.
 
 ## Reddit features
 
@@ -90,5 +90,6 @@ npm run playtest    # upload a test build to your test subreddit
 ## Credits
 
 - Cheer font: Bungee, under the SIL Open Font License (see `public/fonts/OFL.txt`).
-- Cheer voices were recorded by the team.
+- Cheer voices were recorded by Gargi.
+- Background music was generated with ElevenLabs.
 - Snoo and the Reddit Snoovatar are Reddit's. The game loads each player's own Snoovatar through the Reddit API and does not redraw them.

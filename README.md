@@ -6,7 +6,7 @@ Everyone knows these rules. The hard part is following them. When you spend a sh
 
 The traffic is made of real Redditors. Scooter riders and drivers wear the Snoovatars of the player and of today's top wardens.
 
-Built for Reddit's Game of the Day Hackathon with Devvit Web.
+Built by Sandeepan and Gargi for Reddit's Game of the Day Hackathon with Devvit Web.
 
 ## How to play
 
@@ -86,6 +86,13 @@ npm install
 npm run test        # type check, lint, unit tests and build
 npm run playtest    # upload a test build to your test subreddit
 ```
+
+## Team
+
+- **Sandeepan:** server, Redis storage, score validation and testing.
+- **Gargi:** road views, level design, rules, onboarding and the cheer voices.
+
+Each feature went into the game only after both of us were convinced it worked, and each rule change was tested by the other person before it went in.
 
 ## Credits
 

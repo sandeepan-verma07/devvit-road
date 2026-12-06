@@ -180,6 +180,21 @@ export type ShiftResult = {
   secs: number
 }
 
+/** One finished level, for the level card between levels. */
+export type LevelResult = {
+  /** The level that ended. */
+  level: number
+  /** Points won in this level. */
+  score: number
+  /** Score of the whole shift so far. */
+  total: number
+  ok: number
+  wrong: number
+  missed: number
+  /** Seconds of play in this level (the clock waits on instruction pages). */
+  secs: number
+}
+
 export type Level = {
   num: number
   goal: number
@@ -194,22 +209,25 @@ export type Level = {
   litter: number
 }
 
-/** Level 1 is calm: few people. The next levels get more people and rules. */
+/**
+ * Level 1: busy, so all 3 levels fit in about 1 minute (6 Dec 2026). Up to
+ * 5 walkers, a new one every 0.9-1.5 s, 90 % drop litter.
+ */
 export const LEVEL1: Level = {
   num: 1,
   goal: 10,
   rules: 'Helmets · Red lights · Litter',
-  walkers: 3,
+  walkers: 5,
   crossers: 3,
-  walkGap: [2.2, 3.6],
-  litter: 0.66,
+  walkGap: [0.9, 1.5],
+  litter: 0.9,
 }
 
 /**
  * Level 1 pace: vehicles and walkers move this much faster than the first
- * design, and vehicles come this much more often. 1.25 = 25% faster.
+ * design, and vehicles come this much more often. 1.75 = 75% faster.
  */
-const L1_PACE = 1.25
+const L1_PACE = 1.75
 
 /** Level 2: the checkpoint, front view. No walkers. */
 export const LEVEL2: Level = {
@@ -247,8 +265,8 @@ export type EngineHooks = {
   onToast?: (text: string, kind?: 'ok' | 'bad') => void
   onFlash?: () => void
   onEnd?: (result: ShiftResult) => void
-  /** A new level starts in the shift. */
-  onLevel?: (level: Level) => void
+  /** A new level starts in the shift. done: the level that just ended. */
+  onLevel?: (level: Level, done: LevelResult) => void
   /** A Snoovatar image is ready (to draw the instruction pictures again). */
   onAvatar?: () => void
   /** The player does well: show a cheer (a random phrase). */
@@ -717,6 +735,16 @@ export class Junction {
   #switchAt = -1
   /** True while the Level 2 briefing screen shows. The clock waits. */
   #brief = false
+  /**
+   * Level 1 guide arrows: rules the player has fined once in this run (no
+   * arrow for them any more), and the offender each rule's arrow is on.
+   */
+  #guided = new Set<string>()
+  #guideOn = new Map<string, Veh | Ped>()
+  /** Level results: score, fines and clock when the level started. */
+  #lv0 = {score: 0, ok: 0, wrong: 0, missed: 0, clk: 0}
+  /** Clock time of the level's last fine (the level is won). */
+  #lvEnd = 0
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -1105,10 +1133,14 @@ export class Junction {
     this.#lvBase = 0
     this.#switchAt = -1
     this.#brief = false
+    this.#guided.clear()
+    this.#guideOn.clear()
+    this.#lv0 = {score: 0, ok: 0, wrong: 0, missed: 0, clk: 0}
+    this.#lvEnd = 0
     this.#street.V = []
     this.#hw.V = []
     this.#bgDirty = true
-    this.#light = {st: 'g', t: 5.5}
+    this.#light = {st: 'g', t: 2}
     this.#hold = false
     this.#holdAmb = null
     // Two clean walkers are on the pavements from the start.
@@ -1117,8 +1149,32 @@ export class Junction {
     this.#walkT = this.#level.walkGap[0]
   }
 
+  /** The result of the level that just ended. Starts the next level's count. */
+  #levelDone(): LevelResult {
+    const s = this.#stats
+    const b = this.#lv0
+    const done: LevelResult = {
+      level: this.#level.num,
+      score: this.score - b.score,
+      total: this.score,
+      ok: s.ok - b.ok,
+      wrong: s.wrong - b.wrong,
+      missed: s.missed - b.missed,
+      secs: Math.max(0, Math.round(this.#lvEnd - b.clk)),
+    }
+    this.#lv0 = {
+      score: this.score,
+      ok: s.ok,
+      wrong: s.wrong,
+      missed: s.missed,
+      clk: this.clk,
+    }
+    return done
+  }
+
   /** Level 2 starts: the front view. Score and combo carry on. */
   #startLevel2(): void {
+    const done = this.#levelDone()
     this.#switchAt = -1
     this.#level = LEVEL2
     this.#goal = LEVEL2.goal
@@ -1134,11 +1190,12 @@ export class Junction {
     // The briefing screen shows first. Traffic waits for beginLevel2().
     this.#brief = true
     this.#bgDirty = true
-    this.#hooks.onLevel?.(LEVEL2)
+    this.#hooks.onLevel?.(LEVEL2, done)
   }
 
   /** Level 3 starts: the highway. Score and combo carry on. */
   #startLevel3(): void {
+    const done = this.#levelDone()
     this.#switchAt = -1
     this.#level = LEVEL3
     this.#goal = LEVEL3.goal
@@ -1148,7 +1205,7 @@ export class Junction {
     // The briefing screen shows first. Traffic waits for beginLevel3().
     this.#brief = true
     this.#bgDirty = true
-    this.#hooks.onLevel?.(LEVEL3)
+    this.#hooks.onLevel?.(LEVEL3, done)
   }
 
   /** The ambulance (or fire engine) leaves the road: on time or late. */
@@ -1248,13 +1305,13 @@ export class Junction {
     if (r2 < 0.05) kind = 'truck'
     else if (r2 < 0.5) {
       kind = 'bike'
-      // Rule-breakers: 43% no helmet, 24% red light (scooters), 31% red
-      // light (cars). 20% more than before, so the player stays busy.
-      if (rr < 0.432) {
+      // Rule-breakers: 70% no helmet, 20% red light (scooters), 60% red
+      // light (cars), so all 3 levels fit in about 1 minute.
+      if (rr < 0.7) {
         bare = true
         vio = 'helmet'
-      } else if (rr < 0.672) vio = 'red'
-    } else if (rr < 0.312) vio = 'red'
+      } else if (rr < 0.9) vio = 'red'
+    } else if (rr < 0.6) vio = 'red'
     this.#run = kind === this.#runKind ? this.#run + 1 : 1
     this.#runKind = kind
     return {t, lane, kind, vio, col, bare, pil: 0, r: rs}
@@ -1337,7 +1394,8 @@ export class Junction {
     if (L.t > 0) return
     if (L.st === 'g') this.#light = {st: 'a', t: 1.4}
     else if (L.st === 'a') this.#light = {st: 'r', t: 4.8}
-    else this.#light = {st: 'g', t: 5.5}
+    // Short green (3 s), so red light jumps come often.
+    else this.#light = {st: 'g', t: 3}
   }
 
   /** A pedestrian on the zebra in front of this lane. */
@@ -1668,6 +1726,8 @@ export class Junction {
     if (o.hit) {
       const pts = Math.round(100 * this.mult)
       o.fined = true
+      // Level 1: the player knows this rule now. No more arrows for it.
+      if (this.#level.num === 1) this.#guided.add(o.hit)
       this.score += pts
       this.combo++
       // Every 3 correct fines in a row: a cheer.
@@ -1702,6 +1762,7 @@ export class Junction {
         if (this.#level.num < 3) {
           if (this.#switchAt < 0) {
             const n = this.#level.num
+            this.#lvEnd = this.clk
             this.#switchAt = this.clk + 1.2
             this.#hooks.onToast?.(
               `Level ${n} complete! Level ${n + 1} next`,
@@ -3541,7 +3602,115 @@ export class Junction {
     for (const [, draw] of objs) draw()
     this.#drawTrails()
     this.#drawGlows()
+    this.#drawGuides()
     this.#drawStamps(rdt)
     this.#drawFloats(rdt)
+  }
+
+  /**
+   * Level 1 guide: a bouncing arrow over the first offender of each rule
+   * (no helmet, red light jump, littering), until the player has fined
+   * that rule once in this run. If the offender gets away, the next one
+   * of the same rule gets the arrow.
+   */
+  #drawGuides(): void {
+    if (
+      this.#level.num !== 1 ||
+      this.state !== 'play' ||
+      this.#brief ||
+      this.#endAt >= 0 ||
+      this.#switchAt >= 0
+    )
+      return
+    const live = (o: Veh | Ped): boolean =>
+      !!o.hit &&
+      !o.fined &&
+      !!o.bb &&
+      ('kind' in o ? this.#V.includes(o) : this.#peds.includes(o))
+    const cands: (Veh | Ped)[] = [
+      ...this.#V,
+      ...this.#peds.filter(p => !p.cross),
+    ]
+    for (const o of cands) {
+      const rule = o.hit
+      if (!rule || this.#guided.has(rule) || !live(o)) continue
+      const cur = this.#guideOn.get(rule)
+      if (!cur || !live(cur)) this.#guideOn.set(rule, o)
+    }
+    for (const [rule, o] of this.#guideOn) {
+      if (this.#guided.has(rule) || !live(o) || !o.bb) {
+        this.#guideOn.delete(rule)
+        continue
+      }
+      const [x0, y0, x1] = o.bb
+      if (x1 < 0 || x0 > this.#W || y0 < 0 || y0 > this.#H) continue
+      this.#arrow((x0 + x1) / 2, y0 - 4)
+    }
+  }
+
+  /**
+   * A 3D arrow that points down at (x, y), bobbing up and down: orange
+   * face, darker red side (the depth), dark outline.
+   */
+  #arrow(x: number, y: number): void {
+    const g = this.#g
+    const bob = this.#reduced ? 0 : (Math.sin(this.clk * 6.5) + 1) * 4
+    const s = Math.max(0.8, Math.min(1.3, this.#K / 1.6))
+    const tipY = y - bob
+    // Arrow shape, tip at (0, 0), pointing down.
+    const hw = 13 * s
+    const hh = 14 * s
+    const sw = 5.5 * s
+    const sh = 16 * s
+    const shape: Pt[] = [
+      [0, 0],
+      [-hw, -hh],
+      [-sw, -hh],
+      [-sw, -hh - sh],
+      [sw, -hh - sh],
+      [sw, -hh],
+      [hw, -hh],
+    ]
+    const at = (dx: number, dy: number): Pt[] =>
+      shape.map(([px, py]) => [x + px + dx, tipY + py + dy] as Pt)
+    const path = (pts: Pt[]): void => {
+      g.beginPath()
+      for (const [i, [px, py]] of pts.entries())
+        i ? g.lineTo(px, py) : g.moveTo(px, py)
+      g.closePath()
+    }
+    // Soft shadow on the target, under the tip.
+    g.fillStyle = `rgba(20,20,40,${(0.18 - bob * 0.012).toFixed(3)})`
+    g.beginPath()
+    g.ellipse(x, y + 3, 8 * s - bob * 0.4, 2.6 * s, 0, 0, Math.PI * 2)
+    g.fill()
+    // Depth: the arrow pushed back up and right, dark red.
+    const d = 4 * s
+    g.fillStyle = '#9e2a0c'
+    for (let i = d; i > 0; i -= 1) {
+      path(at(i * 0.8, -i * 0.6))
+      g.fill()
+    }
+    // Face: orange to red.
+    const gr = g.createLinearGradient(x, tipY - hh - sh, x, tipY)
+    gr.addColorStop(0, '#ffb238')
+    gr.addColorStop(0.55, '#ff7a1a')
+    gr.addColorStop(1, '#f2421b')
+    path(at(0, 0))
+    g.fillStyle = gr
+    g.fill()
+    g.lineJoin = 'round'
+    g.lineWidth = Math.max(1.2, 1.4 * s)
+    g.strokeStyle = '#6e1d08'
+    g.stroke()
+    // Light edge on the left side.
+    g.strokeStyle = 'rgba(255,240,200,.75)'
+    g.lineWidth = Math.max(1, 1.1 * s)
+    g.beginPath()
+    g.moveTo(x - sw + 1.2 * s, tipY - hh - sh + 1.4 * s)
+    g.lineTo(x - sw + 1.2 * s, tipY - hh - 0.8 * s)
+    g.moveTo(x - hw + 2.6 * s, tipY - hh + 1.1 * s)
+    g.lineTo(x - 1 * s, tipY - 2.6 * s)
+    g.stroke()
   }
 }

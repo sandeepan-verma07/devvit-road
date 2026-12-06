@@ -6,6 +6,8 @@ import {
   LEVEL1,
   LEVEL2,
   LEVEL3,
+  type Level,
+  type LevelResult,
   type ShiftResult,
 } from './engine.ts'
 import {fetchInit, fetchScore} from './fetch.ts'
@@ -47,17 +49,12 @@ const engine = new Junction($<HTMLCanvasElement>('cv'), $('game'), {
     }, 150)
   },
   onCheer: cheer,
-  onLevel: lv => {
+  onLevel: (lv, done) => {
     $('rulechip').textContent = lv.rules
-    // The briefing screen: the game waits until the player starts.
+    // First the score and stars of the level that ended, then the next
+    // level's briefing. The game waits until the player starts.
     $('hud').classList.add('dim')
-    if (lv.num === 3) {
-      $('l3S').classList.remove('hide')
-      brief3.open()
-    } else {
-      $('l2S').classList.remove('hide')
-      brief2.open()
-    }
+    showLevelCard(lv, done)
   },
 })
 
@@ -82,6 +79,22 @@ const CHEERS = ALL_CHEERS.filter(c => c[2] !== null)
 /** Background music and the recorded cheer voices. */
 const audio = new GameAudio()
 audio.prefetch()
+
+/**
+ * Starts the sound: the engine's audio context, the music and the cheer
+ * voices. Safe to call again. Browsers allow sound only after a tap, so
+ * this runs at page open (where it is allowed) and again at the first tap.
+ */
+function startAudio(): void {
+  engine.unlockAudio()
+  // Music and recorded voices use the engine's audio context; the sound
+  // effects go through the music player, so a cheer voice can quiet them.
+  const ac = engine.audioContext
+  if (!ac) return
+  engine.setSfxOut(audio.attach(ac))
+  audio.setMuted(engine.muted)
+  audio.startMusic()
+}
 let lastCheer = -1
 
 /** An English voice of the device, picked once the voices are loaded. */
@@ -243,16 +256,10 @@ function newSeed(): number {
 }
 
 function start(): void {
-  engine.unlockAudio()
+  startAudio()
   primeVoice()
-  // Music and recorded voices use the engine's audio context; the sound
-  // effects go through the music player, so a cheer voice can quiet them.
-  const ac = engine.audioContext
-  if (ac) {
-    engine.setSfxOut(audio.attach(ac))
-    audio.setMuted(engine.muted)
-    audio.startMusic()
-  }
+  $('lvS').classList.add('hide')
+  nextLevel = null
   dailyRun = !played
   // New random traffic on every run and every open (all levels).
   engine.startShift(newSeed())
@@ -271,6 +278,7 @@ function start(): void {
 
 async function onEnd(r: ShiftResult): Promise<void> {
   $('corr').classList.remove('show')
+  $('lvS').classList.add('hide')
   $('l2S').classList.add('hide')
   $('l3S').classList.add('hide')
   $('hud').classList.add('dim')
@@ -341,6 +349,68 @@ function starsFor(acc: number): number {
   return acc >= 75 ? 3 : acc >= 50 ? 2 : 1
 }
 
+/** Accuracy in %: correct fines of all fines and misses. */
+function accuracy(ok: number, wrong: number, missed: number): number {
+  const n = ok + wrong + missed
+  return n ? Math.round((ok / n) * 100) : 0
+}
+
+const clock = (secs: number): string =>
+  `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`
+
+/** The next level, while its level card shows. */
+let nextLevel: Level | null = null
+
+/**
+ * Level card between levels: the score and the stars of the level that
+ * ended (same stars as the end card), then the button to the next level's
+ * instructions.
+ */
+function showLevelCard(next: Level, done: LevelResult): void {
+  nextLevel = next
+  const acc = accuracy(done.ok, done.wrong, done.missed)
+  $('lvDay').textContent = `Shift #${day.dayNum} · Level ${done.level}`
+  $('lvTitle').textContent = `Level ${done.level} complete`
+  $('lvScore').textContent = fmt(done.score)
+  $('lvSub').textContent = `points in Level ${done.level}`
+  renderStars(starsFor(acc), 'lvStars')
+  const stats: [string, string][] = [
+    ['Time', clock(done.secs)],
+    ['Accuracy', `${acc}%`],
+    ['Mistakes', `${done.wrong + done.missed}`],
+    ['Total score', fmt(done.total)],
+  ]
+  $('lvStats').replaceChildren(
+    ...stats.map(([label, value]) => {
+      const d = document.createElement('div')
+      d.className = 'stat'
+      const b = document.createElement('b')
+      b.textContent = value
+      const sp = document.createElement('span')
+      sp.textContent = label
+      d.append(b, sp)
+      return d
+    }),
+  )
+  $('lvNext').textContent = `Next: Level ${next.num}`
+  $('lvS').classList.remove('hide')
+  fitCard('lvS')
+}
+
+$('lvNext').addEventListener('click', () => {
+  const lv = nextLevel
+  nextLevel = null
+  $('lvS').classList.add('hide')
+  if (!lv) return
+  if (lv.num === 3) {
+    $('l3S').classList.remove('hide')
+    brief3.open()
+  } else {
+    $('l2S').classList.remove('hide')
+    brief2.open()
+  }
+})
+
 const STAR =
   '<path d="M12 1.6l3.1 6.6 7.2.9-5.3 5 1.4 7.1L12 17.7l-6.4 3.5L7 14.1 1.7 9.1l7.2-.9z" fill="#f5b301" stroke="#c98a00" stroke-width="1.2" stroke-linejoin="round"/>'
 /** Sparkles around the stars: left %, top px, size px. */
@@ -351,8 +421,8 @@ const SPARKS: [number, number, number][] = [
   [76, 30, 8],
 ]
 
-function renderStars(n: number): void {
-  const box = $('rStars')
+function renderStars(n: number, id = 'rStars'): void {
+  const box = $(id)
   box.setAttribute('aria-label', `${n} of 3 stars`)
   box.replaceChildren()
   for (let i = 0; i < 3; i++) {
@@ -510,7 +580,24 @@ function makeBrief(
     d.addEventListener('click', () => go(i))
     return d
   })
-  dotBox.replaceChildren(...dots)
+  // Arrows on both sides of the dots: a laptop can go back and forward
+  // with a click. Swipe still works.
+  const arrow = (dir: -1 | 1): HTMLButtonElement => {
+    const a = document.createElement('button')
+    a.type = 'button'
+    a.className = 'nav'
+    a.setAttribute('aria-label', dir < 0 ? 'Back' : 'Forward')
+    a.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="${
+      dir < 0 ? 'M10 3 5 8l5 5' : 'M6 3l5 5-5 5'
+    }"/></svg>`
+    a.addEventListener('click', () =>
+      go(Math.max(0, Math.min(last, idx + dir))),
+    )
+    return a
+  }
+  const prev = arrow(-1)
+  const next = arrow(1)
+  dotBox.replaceChildren(prev, ...dots, next)
   const paint = (): void => {
     const sl = slides[idx]
     if (sl) draw([...sl.querySelectorAll('canvas')])
@@ -520,6 +607,8 @@ function makeBrief(
       d.classList.toggle('on', i === idx)
       d.setAttribute('aria-current', i === idx ? 'step' : 'false')
     }
+    prev.disabled = idx <= 0
+    next.disabled = idx >= last
     btn.textContent = agreed || seen >= last ? `Agree · ${agreeText()}` : 'Next'
   }
   track.addEventListener(
@@ -668,6 +757,7 @@ $('copy').addEventListener('click', async () => {
 })
 addEventListener('resize', () => {
   fitCard('startS')
+  fitCard('lvS')
   fitCard('l2S')
   fitCard('l3S')
   fitEnd()
@@ -676,6 +766,18 @@ document.addEventListener('visibilitychange', () => {
   engine.setPaused(document.hidden)
   audio.setHidden(document.hidden)
 })
+
+// Music from the moment the Level 1 instructions show. Where the browser
+// waits for a tap, the first tap on the page starts it (for example Next).
+startAudio()
+const firstTap = (): void => {
+  startAudio()
+  primeVoice()
+  for (const t of ['pointerdown', 'keydown', 'touchend'] as const)
+    removeEventListener(t, firstTap, true)
+}
+for (const t of ['pointerdown', 'keydown', 'touchend'] as const)
+  addEventListener(t, firstTap, true)
 
 requestAnimationFrame(hud)
 void load()

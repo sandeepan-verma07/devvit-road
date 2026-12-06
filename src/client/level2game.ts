@@ -87,6 +87,21 @@ const SEE = 520
  */
 const BOOST = 1
 const BOOST_END = 250
+/**
+ * Far away, vehicles drive this much faster, so the next one comes soon.
+ * Near the player (y < SEE + FAR_END) they drive at their own speed again,
+ * so drivers and speeds read the same as before.
+ */
+const FAR = 1.7
+const FAR_END = 80
+/**
+ * Level 2 pace: all vehicles (and the ambulance) drive 40 % faster than
+ * the first design, and the gaps between new vehicles are 45 % shorter.
+ */
+const L2_SPEED = 1.4
+const L2_GAP = 0.55
+/** The first vehicle of the level starts here (already on screen). */
+const FIRST_Y = 760
 const CAR_COLS = [
   '#2f6fe0',
   '#e84a2e',
@@ -120,6 +135,8 @@ export class Street2 {
   light: {st: Light; t: number} = {st: 'g', t: 6}
   #R: () => number = rng(1)
   #nextT = 0.5
+  /** True until the first vehicle of the level comes. */
+  #first = true
   #ambNext = 14
   #id = 0
   /** True after the player pressed "Clear for ambulance". */
@@ -138,7 +155,9 @@ export class Street2 {
     // Random start: light phase, first vehicle, first ambulance.
     this.light = {st: 'g', t: 3 + R() * 5}
     this.#nextT = clk + 0.3 + R() * 0.6
-    this.#ambNext = clk + 10 + R() * 12
+    this.#first = true
+    // The first ambulance comes soon (4-7 s), so every run sees one.
+    this.#ambNext = clk + 4 + R() * 3
     this.#cleared = false
   }
 
@@ -192,14 +211,14 @@ export class Street2 {
   }
 
   /**
-   * Time to the next vehicle. Mostly 1.4-2.8 s; sometimes 2 come close
-   * together, sometimes there is a short gap. Same average as before.
+   * Time to the next vehicle. Mostly 1.05-2.1 s; sometimes 2 come close
+   * together, sometimes there is a short gap. 25 % shorter than at first.
    */
   #gap(): number {
     const r = this.#R()
-    if (r < 0.18) return 0.7 + this.#R() * 0.4
-    if (r < 0.3) return 2.8 + this.#R() * 1.0
-    return 1.4 + this.#R() * 1.4
+    if (r < 0.18) return (0.55 + this.#R() * 0.3) * L2_GAP
+    if (r < 0.3) return (2.1 + this.#R() * 0.75) * L2_GAP
+    return (1.05 + this.#R() * 1.05) * L2_GAP
   }
 
   /** One new vehicle: a car or a scooter. Some break a rule. */
@@ -214,14 +233,16 @@ export class Street2 {
     const lane = this.#pickLane(len)
     if (lane === null) return
     let vio: V2Vio | null = null
+    // Scooters: 55 % no helmet, 20 % red light. Cars: 30 % phone, 30 % no
+    // belt, 20 % red light.
     if (bike) {
-      if (rr < 0.3) vio = 'helmet'
-      else if (rr < 0.4) vio = 'red'
-    } else if (rr < 0.2) vio = 'phone'
-    else if (rr < 0.4) vio = 'belt'
-    else if (rr < 0.5) vio = 'red'
+      if (rr < 0.55) vio = 'helmet'
+      else if (rr < 0.75) vio = 'red'
+    } else if (rr < 0.3) vio = 'phone'
+    else if (rr < 0.6) vio = 'belt'
+    else if (rr < 0.8) vio = 'red'
     // Speed: from 15 % slower to 15 % faster than usual.
-    const sp = (bike ? 86 : 80) * (0.85 + rs * 0.3)
+    const sp = (bike ? 86 : 80) * L2_SPEED * (0.85 + rs * 0.3)
     this.#add(bike ? 'bike' : 'car', lane, len, sp, vio, col, plate, clk)
   }
 
@@ -270,7 +291,7 @@ export class Street2 {
     for (const v of this.V)
       if (v.lane === lane && v.kind !== 'amb' && !v.vio && R() < 0.45)
         v.vio = 'block'
-    this.#add('amb', lane, 56, 150, null, '#f3f4f6', 'AMB-108', clk)
+    this.#add('amb', lane, 56, 150 * L2_SPEED, null, '#f3f4f6', 'AMB-108', clk)
     this.#cleared = false
     this.#hooks.onAmbSpawn()
   }
@@ -309,7 +330,14 @@ export class Street2 {
     this.#stepLight(dt)
     if (playing) {
       while (this.#nextT <= clk) {
+        const n = this.V.length
         this.#spawn(clk)
+        // The first vehicle starts nearer, so the level does not wait.
+        if (this.#first && this.V.length > n) {
+          const v = this.V[this.V.length - 1]
+          if (v) v.y = FIRST_Y
+          this.#first = false
+        }
         this.#nextT += this.#gap()
       }
       if (clk >= this.#ambNext) {
@@ -361,7 +389,14 @@ export class Street2 {
       )
         lim = Math.max(lim, L2_STOP)
       // Slow down at the checkpoint so the player can see the driver.
-      const want = v.kind === 'amb' ? v.sp : v.y < SLOW ? v.sp * 0.38 : v.sp
+      const want =
+        v.kind === 'amb'
+          ? v.sp
+          : v.y < SLOW
+            ? v.sp * 0.38
+            : v.y > SEE + FAR_END
+              ? v.sp * FAR
+              : v.sp
       v.v =
         v.v < want
           ? Math.min(want, v.v + 150 * dt)

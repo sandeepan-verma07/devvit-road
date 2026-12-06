@@ -11,6 +11,7 @@
  */
 
 import {type Avatar, makeAvatar} from './avatar.ts'
+import {carsReady, drawFrontCar, FRONT_AR, FRONT_W} from './cars.ts'
 
 export {makeAvatar}
 
@@ -159,6 +160,17 @@ export class FrontView {
   vy: number
   /** While set, every drawn shape grows this box (the tap area). */
   acc: BB | null = null
+  /** Width of a sprite car, in world units (the lanes are 34 apart). */
+  carW = FRONT_W
+
+  /**
+   * Where a car is drawn across the road. The outer lanes' centres sit
+   * 1.4 units nearer the road edge than the middle of the painted lane,
+   * so a sprite car moves in by that much: it stays between the lines.
+   */
+  laneX(x: number): number {
+    return x + (20 - x) * 0.04
+  }
   /** Time, for blinking lights. */
   t = 0
   /** Snoovatars of this frame. */
@@ -405,8 +417,9 @@ export class FrontView {
     const amb = s.ambulance
     const items: [number, () => void][] = []
     for (const c of s.cars) {
-      const x = c.x ?? L2_LANES[c.lane]
-      this.softShadow(x - 17, c.y - 2, x + 17, c.y + 48)
+      const x = this.laneX(c.x ?? L2_LANES[c.lane])
+      const hw = this.carW / 2 + 1.5
+      this.softShadow(x - hw, c.y - 2, x + hw, c.y + 48)
       items.push([c.y, () => this.car(c)])
     }
     {
@@ -756,6 +769,8 @@ export class FrontView {
   }
 
   car(c: L2Car): void {
+    // The car from Sandeepan's car sheet (as in Level 1), once loaded.
+    if (carsReady() && this.spriteCar(c)) return
     const cx = c.x ?? L2_LANES[c.lane]
     const w = 15
     const y = c.y
@@ -809,14 +824,80 @@ export class FrontView {
   }
 
   /**
-   * A pulsing bubble with a phone above the car roof: the signal that the
-   * driver is on the phone.
+   * The car from the car sheet, front view (the Level 1 car). The driver
+   * is drawn into its windscreen; the Snoovatar keeps the size it has in
+   * the drawn car. Returns false if the sprite is not loaded.
    */
-  phoneBadge(x: number, y: number): void {
+  spriteCar(c: L2Car): boolean {
+    const cx = this.laneX(c.x ?? L2_LANES[c.lane])
+    const y = c.y
+    // The front tyres touch the road 9 units behind the bumper.
+    const base = this.P(cx, y + 9, 0)
+    const d = drawFrontCar(
+      this.g,
+      c.col,
+      base[0],
+      base[1],
+      this.carW * this.k(y + 9),
+    )
+    if (!d) return false
+    this.grow(d.bb[0], d.bb[1])
+    this.grow(d.bb[2], d.bb[3])
+    const [tl, tr, br, bl] = d.ws
+    const at = (u: number, v: number): Pt => {
+      const tx = tl[0] + (tr[0] - tl[0]) * u
+      const ty = tl[1] + (tr[1] - tl[1]) * u
+      const bx = bl[0] + (br[0] - bl[0]) * u
+      const by = bl[1] + (br[1] - bl[1]) * u
+      return [tx + (bx - tx) * v, ty + (by - ty) * v]
+    }
+    // The drawn car's windscreen height on screen: the Snoovatar size.
+    const oldH = this.P(cx, y + 11, 12)[1] - this.P(cx, y + 19, 26)[1]
+    const newH = (bl[1] + br[1] - tl[1] - tr[1]) / 2
+    // Up to 1.15: the face, the shoulders and the seatbelt all fit.
+    const size = Math.min(1.15, Math.max(1, oldH / Math.max(1, newH)))
+    this.cabin(c, at, this.k(y + 16), size)
+    this.flatPlate(d.plate[0], d.plate[1], d.plateH, c.plate)
+    if (c.phone) this.phoneBadge(cx, y, d.bb[1])
+    return true
+  }
+
+  /** A flat number plate on the sprite's bumper (screen px). */
+  flatPlate(x: number, y: number, h: number, txt: string): void {
+    // Too small to read (far away): no plate.
+    if (h < 3) return
     const g = this.g
-    const c = this.P(x, y + 26, 36)
+    const w = h * 3.6
+    this.rr(x - w / 2, y - h / 2, w, h, h * 0.12, '#1d2430')
+    const i = Math.max(0.6, h * 0.08)
+    this.rr(
+      x - w / 2 + i,
+      y - h / 2 + i,
+      w - 2 * i,
+      h - 2 * i,
+      h * 0.1,
+      '#fbfbf6',
+    )
+    g.fillStyle = '#141820'
+    g.font = `800 ${h * 0.66}px "Helvetica Neue", Helvetica, Arial, sans-serif`
+    g.textAlign = 'center'
+    g.textBaseline = 'middle'
+    g.fillText(txt, x, y + h * 0.04, w - 2.5 * i)
+  }
+
+  /**
+   * A pulsing bubble with a phone above the car roof: the signal that the
+   * driver is on the phone. roofY: the screen y of the roof top, when the
+   * car is a sprite (the bubble stays above it).
+   */
+  phoneBadge(x: number, y: number, roofY?: number): void {
+    const g = this.g
     const k = this.k(y + 26)
     const R = 4.6 * k
+    const w = this.P(x, y + 26, 36)
+    // Above the sprite's roof: the bubble's tail ends just over it.
+    const c: Pt =
+      roofY === undefined ? w : [w[0], Math.min(w[1], roofY - R * 1.6)]
     const p = Math.sin(this.t * 7)
     // Pulsing ring.
     g.strokeStyle = `rgba(92,200,255,${(0.55 + 0.35 * p).toFixed(2)})`
@@ -921,7 +1002,6 @@ export class FrontView {
    * car's right, which is the left side for the player.
    */
   driverView(c: L2Car, cx: number, w: number, y: number): void {
-    const g = this.g
     // Windscreen face: bottom at (y + 11, z 12), top at (y + 19, z 26).
     const at = (u: number, v: number): Pt => {
       const xb0 = cx - w + 1.4
@@ -936,6 +1016,22 @@ export class FrontView {
         12 + 14 * (1 - v),
       )
     }
+    this.cabin(c, at, this.k(y + 16), 1)
+  }
+
+  /**
+   * Inside the windscreen: interior, seat, the driver (Snoovatar or our own
+   * person), seatbelt, phone, glass shine. at(u, v) maps the windscreen:
+   * u 0 to 1 left to right, v 0 at the top to 1 at the bottom. size: the
+   * Snoovatar's size against this windscreen (1 = the drawn car's size).
+   */
+  cabin(
+    c: L2Car,
+    at: (u: number, v: number) => Pt,
+    k: number,
+    size: number,
+  ): void {
+    const g = this.g
     const q = [at(0.06, 0.07), at(0.94, 0.07), at(0.97, 0.9), at(0.03, 0.9)]
     // Dark interior.
     const tl = q[0] as Pt
@@ -950,7 +1046,6 @@ export class FrontView {
       i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])
     g.closePath()
     g.clip()
-    const k = this.k(y + 16)
     // The driver sits on the car's left: the player's right. U mirrors
     // the windscreen, so u = 0 is the driver's door side.
     const U = (u: number, v: number): Pt => at(1 - u, v)
@@ -967,7 +1062,7 @@ export class FrontView {
     )
     const av = c.av !== undefined ? c.av : this.avatarFor(c.lane)
     if (av) {
-      this.avatarDriver(av, c, U, k)
+      this.avatarDriver(av, c, U, k, size)
       g.restore()
       this.shine(q, U, k)
       return
@@ -1073,6 +1168,7 @@ export class FrontView {
     c: L2Car,
     U: (u: number, v: number) => Pt,
     k: number,
+    size = 1,
   ): void {
     const g = this.g
     // The avatar sits in the driver's half of the windscreen, a little
@@ -1083,28 +1179,57 @@ export class FrontView {
     const H = bot[1] - U(0.33, 0.04)[1]
     // 20 % bigger than before (0.8 → 0.96): the head stays below the roof,
     // the chest goes under the dashboard.
-    const top = U(0.33, 0.13)
-    const h = H * 0.96
+    // A bigger avatar (sprite car) sits a little higher: the shoulders and
+    // the seatbelt stay above the dashboard.
+    const top0 = U(0.33, size > 1.05 ? 0.05 : 0.13)
+    // size > 1: the sprite car's windscreen is smaller than the drawn
+    // car's, so the Snoovatar is drawn bigger against it: same size on
+    // screen as before. The face fills the windscreen, the chest goes under
+    // the dashboard.
+    const h0 = H * 0.96 * size
+    let h = h0
+    let top = top0
+    if (size > 1.05) {
+      // Sprite car: the Snoovatar is 12 % bigger. Its head top sits just
+      // under the roof (v 0.04), so the face shows above the steering
+      // wheel. hw: head width, as a part of the sprite height.
+      h = h0 * 1.12
+      const hw = (av.helm.rx / 0.52) * av.ar
+      const headTop = Math.min(0.4, Math.max(0, av.helm.y - 0.2 * hw))
+      const t = U(0.33, 0.04)
+      top = [t[0], t[1] - headTop * h]
+    }
     const w = h * av.ar
     const hx = av.helm.x > 0.3 && av.helm.x < 0.7 ? av.helm.x : 0.5
     g.drawImage(av.spr, top[0] - hx * w, top[1], w, h)
     // Seatbelt: a plain black strap from the door pillar, across the
     // chest (below the face), to the hip.
-    if (c.belt) this.strap(U(0.02, 0.57), U(0.6, 1.06), H * 0.1)
+    if (c.belt)
+      if (size > 1.05) {
+        // Steep slant across the chest: door-side shoulder to the far hip.
+        // A white edge on both sides keeps it clear on dark clothes and on
+        // the dark car interior.
+        const a = U(0.06, 0.45)
+        const b = U(0.62, 1.02)
+        this.strap(a, b, H * 0.16, '#ffffff')
+        this.strap(a, b, H * 0.1)
+      } else this.strap(U(0.02, 0.57), U(0.6, 1.06), H * 0.1)
     // Steering wheel in front of the driver.
     g.strokeStyle = '#1b1f26'
     g.lineWidth = 1.5 * k
     g.beginPath()
     const sw = U(0.33, 1.04)
-    g.ellipse(sw[0], sw[1] + 0.4 * k, 6 * k, 3 * k, 0, Math.PI, Math.PI * 2)
+    // Sprite car: a smaller, rounder wheel, so it reads as a steering wheel.
+    const [rx, ry] = size > 1.05 ? [4.6 * k, 3.4 * k] : [6 * k, 3 * k]
+    g.ellipse(sw[0], sw[1] + 0.4 * k, rx, ry, 0, Math.PI, Math.PI * 2)
     g.stroke()
     if (c.phone) {
       // Phone at the ear on the car's middle side, screen lit, call waves.
-      const p = U(0.52, 0.37)
+      const p = size > 1.05 ? U(0.55, 0.4) : U(0.52, 0.37)
       const px = p[0]
       const py = p[1]
-      // Big phone, so the rule is easy to see.
-      const hw = H * 0.85
+      // Big phone, so the rule is easy to see (same size as in the drawn car).
+      const hw = H * 0.85 * Math.min(size, 1.3)
       const sx = Math.sign(U(1, 0)[0] - U(0, 0)[0]) || 1
       g.save()
       g.translate(px, py)
@@ -1143,11 +1268,11 @@ export class FrontView {
 
   /**
    * The seatbelt: a plain black strap. No edges, no stitches, no buckle.
-   * a: shoulder (door side), b: hip, t: half width.
+   * a: shoulder (door side), b: hip, t: half width, col: colour.
    */
-  strap(a: Pt, b: Pt, t: number): void {
+  strap(a: Pt, b: Pt, t: number, col = '#15181e'): void {
     const g = this.g
-    g.strokeStyle = '#15181e'
+    g.strokeStyle = col
     g.lineWidth = t * 2
     g.lineCap = 'butt'
     g.beginPath()
@@ -1217,7 +1342,9 @@ export class FrontView {
     const g = this.g
     g.fillStyle = col
     g.beginPath()
-    g.roundRect(x, y, w, h, Math.min(r, w / 2, h / 2))
+    // Never a negative size or radius: roundRect throws on those.
+    if (!(w > 0 && h > 0)) return
+    g.roundRect(x, y, w, h, Math.max(0, Math.min(r, w / 2, h / 2)))
     g.fill()
   }
 
@@ -1610,6 +1737,14 @@ export function drawExample(
     : belt
       ? H * 0.03 - fv.f * 0.27
       : H * 0.04 - fv.f * 0.078
+  if (!bike && carsReady()) {
+    // The car from the sheet is taller than the drawn car: frame it again.
+    // Seatbelt: the windscreen fills the top. Phone: room for the bubble.
+    const d = y + 9
+    const hs = (belt ? 1.2 : 0.66) * H
+    fv.f = (hs * d) / (FRONT_AR * fv.carW)
+    fv.vy = H * (belt ? 0.04 : 0.3) + hs - (fv.f * CAM[2]) / d
+  }
   fv.avs = av ? [av] : []
   fv.t = 0.05
   if (bike) {

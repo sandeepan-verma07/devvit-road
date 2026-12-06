@@ -97,10 +97,10 @@ src/shared/api.ts      API types and endpoint names (client and server)
 src/client/engine.ts   game engine: Level 1 drawing and traffic, rules, scoring, sound
 src/client/avatar.ts   Snoovatars: load, cut out head and body, find the head
 src/client/peds.ts     pedestrian sprite sheets: frame data, load, draw
-src/client/cars.ts     Level 1 car sprites: load, draw (pinned to the tyres)
+src/client/cars.ts     car sprites: L1 back view (pinned to the tyres), L2/L3 front view
 src/client/sound.ts    music loop and recorded cheer voices (Web Audio)
 public/sounds/         music.mp3 and the cheer voices (MP3)
-public/cars/           Level 1 car sprites (WebP, back view, 5 colours)
+public/cars/           car sprites (WebP, 5 colours): car_* back view, front_* front view
 public/peds/           pedestrian sprite sheets (WebP, 16:9, 4 frames each)
 src/client/level2.ts   Level 2 front view drawing (FrontView): city, cars, scooter
 src/client/level2game.ts  Level 2 traffic (Street2): checkpoint, rules, lanes
@@ -189,7 +189,25 @@ once (and goes into the cache for others). A failed lookup is not cached.
   length) to the car's place in the lane; the picture turns about 8° so the
   wheels follow the lane (sheet 29°, road 37°). Until the sprites load (or
   if one fails), `#drawCar` draws the old car. Scooters, the truck and the
-  ambulance are still drawn. Levels 2 and 3 do not use these sprites.
+  ambulance are still drawn.
+- **Level 2/3 car sprites** (branch `minor-changes`, 6 Dec 2026): the front
+  view from the same 360° sheet (`public/cars/front_*.webp`, 182×212 px,
+  5 colours). `drawFrontCar` in cars.ts draws it. Width: `carW` of the
+  view, 27 world units in Level 2 (`FRONT_W`, lanes 34 apart) and 30 in
+  Level 3 (lanes 40 apart). `laneX()` moves a Level 2 car 1.4 units in from
+  the outer lane centres, so it sits between the yellow edge line and the
+  white dashes. `spriteCar` in level2.ts puts the Snoovatar driver (belt,
+  phone) inside the sprite's windscreen (`WS` corners); the driver is
+  scaled up (cap `size` 1.15) against the windscreen. In the sprite car
+  (`avatarDriver`, 6 Dec 2026) the Snoovatar is 12 % bigger again and its
+  head top sits at v 0.04 (found with `helm`), so the face is above the
+  steering wheel. The seatbelt is a black strap on a steep slant across
+  the chest, U(0.06, 0.45) to U(0.62, 1.02), with a pure white edge on both
+  sides (#ffffff, so it shows on dark Snoovatars). Sandeepan approved this
+  belt look: do not change it without asking. The steering wheel stays.
+  Scooters, trucks and the ambulance are still drawn. The example pictures
+  in the briefs frame the sprite so the belt and the phone show. Until the
+  sprites load, the old drawn car shows.
 - Scooter (length 36): classic step-through shape. Thick wheels, front
   fender, leg shield that leans back, handlebar with grips and 2 mirrors,
   headlight, low floorboard with a mat, rear body high off the road with a
@@ -213,14 +231,18 @@ once (and goes into the cache for others). A failed lookup is not cached.
   units (`BODY_Z`). Until the sprites load (or if one fails), the old drawn
   people (`LOOKS`, `#person`) are used. The sprite tools (cut, re-pose,
   dog) are outside the repo. Scooter riders do not use these sprites.
-- Level 1 pace (`L1_PACE = 1.25` in engine.ts): vehicles (car 65, scooter
-  72.5, truck 52.5) and walkers move 25% faster than the first design, and
-  one vehicle comes every 0.96 to 1.76 s. Never more than 3 of one kind in
+- **Fast pace (6 Dec 2026, for the demo video):** all 3 levels fit in
+  about 1 minute. A test with the real engine and an auto-player (0.6-1 s
+  reaction) finished the whole shift in 47-55 s (L1 ~17-23 s, L2 ~16-18 s,
+  L3 ~13-18 s). Before: about 105 s.
+- Level 1 pace (`L1_PACE = 1.75` in engine.ts): vehicles (car 91, scooter
+  101.5, truck 73.5) and walkers move 75% faster than the first design, and
+  one vehicle comes every 0.69 to 1.26 s. Never more than 3 of one kind in
   a row.
-- Level 1 has few people: at most 3 walkers on the pavements (a new one
-  every 2.2 to 3.6 s, 66% drop litter) and 3 on the zebra. Rule-breakers:
-  43% of scooters have no helmet, 24% of scooters and 31% of cars jump the
-  red light (raised twice so players stay busy). `Level` holds
+- Level 1 people: at most 5 walkers on the pavements (a new one every 0.9
+  to 1.5 s, 90% drop litter) and 3 on the zebra. Rule-breakers: 70% of
+  scooters have no helmet, 20% of scooters and 60% of cars jump the red
+  light. `Level` holds
   `walkers`, `crossers`, `walkGap` and `litter`, so later levels can add
   more people.
 - Scooter riders are real **Snoovatars** from the Reddit API (the rules give
@@ -232,7 +254,7 @@ once (and goes into the cache for others). A failed lookup is not cached.
   fades into the seat. A rider who keeps the rule gets a coloured helmet
   dome; `findHead` fits it to the head when the image pixels can be read
   (CORS). Else `AV.helm` is used. Tune `AV` in engine.ts after a playtest.
-- Light cycle: green 5.5 s, amber 1.4 s, red 4.8 s. People cross the zebra on
+- Light cycle: green 3 s (2 s at the start), amber 1.4 s, red 4.8 s. People cross the zebra on
   red. Drivers who keep the rules wait for people on the zebra.
 - The engine draws the ground and buildings once per resize (background
   canvas) for speed.
@@ -295,9 +317,12 @@ once (and goes into the cache for others). A failed lookup is not cached.
 - **Level 2 far vehicles** are drawn bigger, as in Level 3: 2× when they
   come (y 1100), normal size at y 250 (`BOOST` in level2game.ts). The tap
   box follows the bigger size.
-- **Level 2 randomness** (level2game.ts): vehicle gaps 1.4-2.8 s, with
-  close pairs (0.7-1.1 s) and short pauses (2.8-3.8 s); speed 0.85-1.15 of
-  the usual; green 4.5-7.5 s, red 4-6 s, random start phase; 11 car colours.
+- **Level 2 randomness** (level2game.ts): vehicle gaps 1.05-2.1 s, with
+  close pairs (0.55-0.85 s) and short pauses (2.1-2.85 s), all × `L2_GAP`
+  0.55; speed 0.85-1.15 of the usual, × `L2_SPEED` 1.4 (also the
+  ambulance); green 4.5-7.5 s, red 4-6 s, random start phase; 11 car colours.
+- **Level 2 rates** (6 Dec 2026, faster for the demo video): cars 30 %
+  phone, 30 % no belt, 20 % red; scooters 55 % no helmet, 20 % red.
 - **Level 2 rules:** phone (driver holds a phone, call waves), no seatbelt
   (a belted driver shows one plain black strap from the door pillar across
   the chest to the hip, below the face; the Snoovatar driver is drawn at
@@ -305,7 +330,7 @@ once (and goes into the cache for others). A failed lookup is not cached.
   no helmet (scooter), red light jump (light in the top bar `#tl`; the stop
   line on the road shows the light colour; the top-bar light is big, gold
   framed and pulses on red), blocking the ambulance (an ambulance comes
-  first after 10-22 s, then every 22-38 s, and the "Clear for ambulance" button shows (the #corr
+  first after 4-7 s, then every 22-38 s, and the "Clear for ambulance" button shows (the #corr
   button, Level 2 only); after the press, drivers ahead of it move to a
   side lane; without the press nobody moves and it comes late; a blocker
   stays after the press and is fined; a fined blocker moves aside).
@@ -328,16 +353,17 @@ once (and goes into the cache for others). A failed lookup is not cached.
     red ring, the speed and "km/h", over the roof (above the phone
     bubble). Over the limit: red face, white number, pulsing ring. It
     fades in as the vehicle comes, has a minimum size, and is part of the
-    tap box. The speed (`kmh`) does not change; road speed = kmh × 1.6
-    (`PACE`), also for the ambulance and the fire engine.
+    tap box. The speed (`kmh`) does not change; road speed = kmh × 2.2
+    (`PACE`; was 1.6), also for the ambulance and the fire engine. Vehicle
+    gaps as in Level 2, × `L3_GAP` 0.55.
   - Limits (`LIMITS` in level3.ts): car 80, bike 60, truck 40 km/h.
     Speeders: 7-30 over. Others: 3-27 % under.
   - Rules: speeding (counts once the roundel shows), phone, no seatbelt,
     no helmet (count when near, as in Level 2), blocking the ambulance or
-    the fire engine. Rates: cars 15 % phone, 15 % belt, 20 % speed;
-    scooters 25 % helmet, 20 % speed; trucks 30 % speed, 10 % phone.
+    the fire engine. Rates (6 Dec 2026): cars 25 % phone, 25 % belt, 30 %
+    speed; scooters 40 % helmet, 35 % speed; trucks 60 % speed, 20 % phone.
   - Emergency: an ambulance (siren) or a fire engine (red, ladder, light
-    bar, brass bell; bell sound), first after 10-20 s, then every 20-32 s.
+    bar, brass bell; bell sound), first after 4-7 s, then every 20-32 s.
     Their roundel is white too (never red). Button "Clear for ambulance" /
     "Clear for fire engine". Fine one: −150.
   - A faster vehicle passes a slower one once (lane change, far away).
@@ -373,11 +399,22 @@ once (and goes into the cache for others). A failed lookup is not cached.
 - **Sound** (`src/client/sound.ts`, `GameAudio`, on the engine's
   AudioContext): background music `public/sounds/music.mp3` (Sandeepan's
   track, made into a 27 s seamless loop) plays quietly (`MUSIC_VOL` 0.22)
-  from the start button. While a cheer voice plays, the music and the
+  from the moment the page opens (the Level 1 instructions). Browsers that
+  block sound until a tap start it at the first tap or key press. While a cheer voice plays, the music and the
   game's sound effects (`setSfxOut`) are silent, then the music fades back
   in (0.6 s). The mute button mutes all. Sound stops while the page is
   hidden. Files download at page open (`prefetch`); the feed card loads no
   sound.
+- **Guide arrows** (Level 1 only, `#drawGuides`/`#arrow` in engine.ts): an
+  orange 3D arrow bobs over the first live offender of each rule. When the
+  player fines that rule once (`#guided`), its arrow stops for this run.
+- **Level card** (`#lvS` in game.html, `showLevelCard` in game.ts): after
+  Level 1 and Level 2 the engine calls `onLevel(next, LevelResult)`. The
+  card shows the level score, stars, time, accuracy, mistakes and total
+  score. "Next" opens the next level's brief. Level 3 uses the result card.
+- **L2/L3 traffic pace**: far cars drive `FAR` (1.7×) faster until they
+  reach `SEE + FAR_END`, the first car starts at `FIRST_Y` (760), and the
+  gaps between cars are shorter, so cars come into view sooner.
 - Scoring: correct fine +100 × combo (up to ×3), wrong fine −50, missed −25.
   Tapping a rule-breaker before the rule is broken is a wrong fine ("Not
   yet"). Best possible L1 score: 2100.
@@ -408,6 +445,16 @@ once (and goes into the cache for others). A failed lookup is not cached.
   (`primeVoice`); voices on the device are picked before online voices.
   When the voice fails, the browser console shows "[cheer voice]" and
   the reason (for example "synthesis-failed. Voices: 0").
+- **Guide arrows** (Level 1 only, `#drawGuides`/`#arrow` in engine.ts): an
+  orange 3D arrow bobs over the first live offender of each rule. When the
+  player fines that rule once (`#guided`), its arrow stops for this run.
+- **Level card** (`#lvS` in game.html, `showLevelCard` in game.ts): after
+  Level 1 and Level 2 the engine calls `onLevel(next, LevelResult)`. The
+  card shows the level score, stars, time, accuracy, mistakes and total
+  score. "Next" opens the next level's brief. Level 3 uses the result card.
+- **L2/L3 traffic pace**: far cars drive `FAR` (1.7×) faster until they
+  reach `SEE + FAR_END`, the first car starts at `FIRST_Y` (760), and the
+  gaps between cars are shorter, so cars come into view sooner.
 - Scoring: correct fine +100 × combo (up to ×3), wrong fine −50, missed −25.
 - Ambulance: may cross on red. Fining it is −150. The **Green corridor**
   button holds the light green for it. On time +200, late −100.

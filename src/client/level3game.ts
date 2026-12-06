@@ -82,9 +82,22 @@ const BOOST = 1
 /**
  * Road speed per km/h on the roundel. Road speed is proportional to the
  * roundel, so a vehicle at 60 is clearly faster than one at 47.
+ * 2.2: 37 % faster on screen than the first design (1.6). The km/h on
+ * the roundels and the limits do not change.
  */
-const PACE = 1.6
+const PACE = 2.2
+/** The gaps between new vehicles are 45 % shorter than at first. */
+const L3_GAP = 0.55
 const BOOST_END = 250
+/**
+ * Far away, vehicles drive this much faster, so the next one comes soon.
+ * Near the player (y < SEE + FAR_END) they drive at their own speed again,
+ * so drivers and speeds read the same as before.
+ */
+const FAR = 1.7
+const FAR_END = 80
+/** The first vehicle of the level starts here (already on screen). */
+const FIRST_Y = 760
 const CAR_COLS = [
   '#2f6fe0',
   '#e84a2e',
@@ -136,6 +149,8 @@ export class Highway3 {
   V: V3[] = []
   #R: () => number = rng(1)
   #nextT = 0.5
+  /** True until the first vehicle of the level comes. */
+  #first = true
   #ambNext = 14
   #id = 0
   /** True after the player pressed the Clear button. */
@@ -152,7 +167,9 @@ export class Highway3 {
     this.#R = rng(seed ^ 0x3d4e5f61)
     const R = this.#R
     this.#nextT = clk + 0.3 + R() * 0.6
-    this.#ambNext = clk + 10 + R() * 10
+    this.#first = true
+    // The first emergency vehicle comes soon (4-7 s), so every run sees one.
+    this.#ambNext = clk + 4 + R() * 3
     this.#cleared = false
   }
 
@@ -216,9 +233,9 @@ export class Highway3 {
   /** Time to the next vehicle: as in Level 2. */
   #gap(): number {
     const r = this.#R()
-    if (r < 0.18) return 0.7 + this.#R() * 0.4
-    if (r < 0.3) return 2.8 + this.#R() * 1.0
-    return 1.4 + this.#R() * 1.4
+    if (r < 0.18) return (0.55 + this.#R() * 0.3) * L3_GAP
+    if (r < 0.3) return (2.1 + this.#R() * 0.75) * L3_GAP
+    return (1.05 + this.#R() * 1.05) * L3_GAP
   }
 
   /** One new vehicle: a car, a scooter or a truck. Some break a rule. */
@@ -234,15 +251,17 @@ export class Highway3 {
     const lane = this.#pickLane(LEN[kind])
     if (lane === null) return
     let vio: V3Vio | null = null
+    // Cars: 25 % phone, 25 % no belt, 30 % speeding. Scooters: 40 % no
+    // helmet, 35 % speeding. Trucks: 60 % speeding, 20 % phone.
     if (kind === 'car') {
-      if (rr < 0.15) vio = 'phone'
-      else if (rr < 0.3) vio = 'belt'
-      else if (rr < 0.5) vio = 'speed'
+      if (rr < 0.25) vio = 'phone'
+      else if (rr < 0.5) vio = 'belt'
+      else if (rr < 0.8) vio = 'speed'
     } else if (kind === 'bike') {
-      if (rr < 0.25) vio = 'helmet'
-      else if (rr < 0.45) vio = 'speed'
-    } else if (rr < 0.3) vio = 'speed'
-    else if (rr < 0.4) vio = 'phone'
+      if (rr < 0.4) vio = 'helmet'
+      else if (rr < 0.75) vio = 'speed'
+    } else if (rr < 0.6) vio = 'speed'
+    else if (rr < 0.8) vio = 'phone'
     // Speeders: 7-30 km/h over the limit. Others: 3-30 % under it.
     const lim = LIMITS[kind]
     const kmh =
@@ -347,7 +366,14 @@ export class Highway3 {
   update(dt: number, clk: number, playing: boolean): void {
     if (playing) {
       while (this.#nextT <= clk) {
+        const n = this.V.length
         this.#spawn(clk)
+        // The first vehicle starts nearer, so the level does not wait.
+        if (this.#first && this.V.length > n) {
+          const v = this.V[this.V.length - 1]
+          if (v) v.y = FIRST_Y
+          this.#first = false
+        }
         this.#nextT += this.#gap()
       }
       if (clk >= this.#ambNext) {
@@ -410,7 +436,13 @@ export class Highway3 {
         }
       }
       // Slow down near the player so the driver is clear.
-      const want = isEmergency(v.kind) ? v.sp : v.y < SLOW ? v.sp * 0.38 : v.sp
+      const want = isEmergency(v.kind)
+        ? v.sp
+        : v.y < SLOW
+          ? v.sp * 0.38
+          : v.y > SEE + FAR_END
+            ? v.sp * FAR
+            : v.sp
       v.v =
         v.v < want
           ? Math.min(want, v.v + 150 * dt)

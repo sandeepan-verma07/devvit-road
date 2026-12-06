@@ -8,6 +8,7 @@
  */
 
 import type {Avatar} from './avatar.ts'
+import {carsReady} from './cars.ts'
 import {CAM, FrontView, type L2Car} from './level2.ts'
 
 type Pt = readonly [number, number]
@@ -65,6 +66,13 @@ export class HighwayView extends FrontView {
   /** Roundel of a far vehicle drawn bigger: its scale and anchor point. */
   boost = 1
   anchor: Pt = [0, 0]
+  /** The highway lanes are 40 apart: a sprite car can be a little wider. */
+  carW = 30
+
+  /** The highway lanes are already centred between their lines. */
+  laneX(x: number): number {
+    return x
+  }
 
   P(x: number, y: number, z: number): Pt {
     return super.P(x, y, z + this.lift)
@@ -554,7 +562,10 @@ export function drawExample3(
   }
   if (kind === 'speed' || kind === 'slow' || kind === 'phone') {
     const y = 70
-    cam(30, y, kind === 'phone' ? 0.5 : 0.55, 0.97)
+    // The car from the sheet: a little wider view for the phone, so the
+    // bubble above the roof shows.
+    const tall = carsReady() && kind === 'phone' ? 1.15 : 1
+    cam(30 * tall, y, kind === 'phone' ? 0.5 : 0.55, 0.97)
     hv.drawStatic()
     const sp = kind === 'speed'
     car(y, {

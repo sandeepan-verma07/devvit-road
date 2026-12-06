@@ -812,6 +812,35 @@
       width: 20px;
       background: #1d1f24;
     }
+    /* Back and forward arrows beside the dots (for a laptop mouse). */
+    .dots {
+      align-items: center;
+    }
+    .dots button.nav {
+      display: grid;
+      place-items: center;
+      width: 30px;
+      height: 30px;
+      margin: 0 8px;
+      background: #1d1f24;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .dots button.nav:hover:not(:disabled) {
+      background: #1f5fd6;
+    }
+    .dots button.nav:disabled {
+      background: #d9cfbd;
+      cursor: default;
+    }
+    .dots button.nav svg {
+      width: 16px;
+      height: 16px;
+      fill: none;
+      stroke: #fff;
+      stroke-width: 2.4;
+      stroke-linecap: square;
+    }
     /* Small copies of the top-bar light and the ambulance button. */
     .tlchip {
       position: absolute;
@@ -1027,6 +1056,25 @@
           </div>
           <button class="go" id="go" type="button">Next</button>
           <p class="note" id="startNote">Loading today's shift…</p>
+        </div>
+      </section>
+
+      <section class="screen hide" id="lvS">
+        <div class="card rcard">
+          <p class="meta" id="lvDay">Shift report</p>
+          <h2 id="lvTitle">Level 1 complete</h2>
+          <div
+            class="stars"
+            id="lvStars"
+            role="img"
+            aria-label="3 of 3 stars"
+          ></div>
+          <div class="big" id="lvScore">0</div>
+          <p class="note" id="lvSub" style="margin: -6px 0 8px">
+            points in Level 1
+          </p>
+          <div class="stats" id="lvStats"></div>
+          <button class="go" id="lvNext" type="button">Next: Level 2</button>
         </div>
       </section>
 

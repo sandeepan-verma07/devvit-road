@@ -252,6 +252,8 @@ test('validScore limits', () => {
   assert.equal(validScore({...goodScore(), score: 1.5}), false)
   assert.equal(validScore({...goodScore(), ok: -1}), false)
   assert.equal(validScore({...goodScore(), ambOk: 3, ambTotal: 2}), false)
+  assert.equal(validScore({...goodScore(), ambTotal: 12}), true)
+  assert.equal(validScore({...goodScore(), ambTotal: 13}), false)
   assert.equal(validScore({...goodScore(), score: -10_000}), false)
 })
 

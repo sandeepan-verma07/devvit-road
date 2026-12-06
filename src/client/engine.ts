@@ -15,6 +15,12 @@
  * light shows in the top bar), blocking the ambulance. The shift ends after
  * LEVEL2.goal correct fines.
  *
+ * Then Level 3 starts (level3.ts, level3game.ts): the same front view on a
+ * highway, with no traffic light. Every vehicle shows its speed. Rules:
+ * speed (car 80, bike 60, truck 40 km/h), phone, seatbelt, helmet,
+ * blocking the ambulance or the fire engine. The shift ends after
+ * LEVEL3.goal correct fines.
+ *
  * Scooter riders show real Snoovatars (from the Reddit API) when the server
  * sends them. Without them, riders use our own look.
  */
@@ -22,6 +28,8 @@
 import {type Avatar, loadImage, makeAvatar} from './avatar.ts'
 import {drawExample, FrontView, type L2Example} from './level2.ts'
 import {Street2, type V2} from './level2game.ts'
+import {drawExample3, HighwayView, type L3Example} from './level3.ts'
+import {Highway3, type V3} from './level3game.ts'
 
 export type {Avatar}
 
@@ -192,6 +200,17 @@ export const LEVEL2: Level = {
   litter: 0,
 }
 
+/** Level 3: the highway, front view. No traffic light: speed instead. */
+export const LEVEL3: Level = {
+  num: 3,
+  goal: 10,
+  rules: 'Speed · Phone · Belt · Helmet · Sirens',
+  walkers: 0,
+  crossers: 0,
+  walkGap: [9, 9],
+  litter: 0,
+}
+
 /**
  * Where a Snoovatar sits on a scooter. Tune these after a playtest.
  * seat, h: bottom and height of the drawn avatar (world units).
@@ -210,6 +229,8 @@ export type EngineHooks = {
   onLevel?: (level: Level) => void
   /** A Snoovatar image is ready (to draw the instruction pictures again). */
   onAvatar?: () => void
+  /** The player does well: show a cheer (a random phrase). */
+  onCheer?: () => void
 }
 
 // Camera: tilted down and turned so the road runs up the screen.
@@ -641,6 +662,12 @@ export class Junction {
   /** Level 2 traffic and its front view. */
   readonly #street: Street2
   #fv: FrontView | null = null
+  /** Level 3 traffic and its highway view. */
+  readonly #hw: Highway3
+  #hv: HighwayView | null = null
+  #bellT = 0
+  /** The last emergency vehicle in Level 3: ambulance or fire engine. */
+  #emKind: 'amb' | 'fire' = 'amb'
   /** Seed of this shift, for Level 2 traffic. */
   #seed = 0
   /** Correct fines before this level started. */
@@ -680,6 +707,26 @@ export class Junction {
       onAmbSpawn: () => {
         this.#stats.ambTotal++
         this.#hooks.onToast?.('Ambulance! Clear the road!', 'bad')
+      },
+      pickAvatar: id => this.#pickAvatar(id),
+    })
+    this.#hw = new Highway3({
+      onMiss: v => {
+        this.#stats.missed++
+        this.score -= 25
+        this.combo = 0
+        this.#hooks.onToast?.(`Missed: ${v.hit} −25`, 'bad')
+      },
+      onAmbExit: onTime => this.#ambDone(onTime),
+      onAmbSpawn: kind => {
+        this.#emKind = kind
+        this.#stats.ambTotal++
+        this.#hooks.onToast?.(
+          kind === 'fire'
+            ? 'Fire engine! Clear the road!'
+            : 'Ambulance! Clear the road!',
+          'bad',
+        )
       },
       pickAvatar: id => this.#pickAvatar(id),
     })
@@ -762,7 +809,7 @@ export class Junction {
     return this.#level
   }
 
-  /** True while the Level 2 briefing screen shows. */
+  /** True while the Level 2 or Level 3 briefing screen shows. */
   get briefing(): boolean {
     return this.#brief
   }
@@ -772,6 +819,19 @@ export class Junction {
     if (!this.#brief) return
     this.#brief = false
     this.#street.reset(this.#seed, this.clk)
+  }
+
+  /** The player closed the Level 3 briefing: traffic starts. */
+  beginLevel3(): void {
+    if (!this.#brief) return
+    this.#brief = false
+    this.#hw.reset(this.#seed, this.clk)
+  }
+
+  /** Draws the Level 3 instruction pictures with the game's own code. */
+  drawExamples3(list: readonly [HTMLCanvasElement, L3Example][]): void {
+    for (const [i, [cv, kind]] of list.entries())
+      drawExample3(cv, kind, this.#me ?? this.#pickAvatar(i))
   }
 
   /** Draws the briefing examples with the game's own drawing code. */
@@ -930,12 +990,19 @@ export class Junction {
 
   /**
    * True when an ambulance waits for the button: "Green corridor" in
-   * Level 1, "Clear for ambulance" in Level 2.
+   * Level 1, "Clear for ambulance" in Level 2, "Clear for ambulance" or
+   * "Clear for fire engine" in Level 3.
    */
   get corridorNeeded(): boolean {
     if (this.state !== 'play' || this.#brief) return false
     if (this.#level.num === 2) return this.#street.corridorNeeded
+    if (this.#level.num === 3) return this.#hw.corridorNeeded
     return !this.#hold && !!this.#corridorAmb()
+  }
+
+  /** Level 3: the emergency vehicle on the road (for the button text). */
+  get emergency(): 'amb' | 'fire' {
+    return this.#hw.emergency ?? this.#emKind
   }
 
   /** Creates the audio context. Call it from a click handler. */
@@ -984,6 +1051,7 @@ export class Junction {
     this.#switchAt = -1
     this.#brief = false
     this.#street.V = []
+    this.#hw.V = []
     this.#bgDirty = true
     this.#light = {st: 'g', t: 5.5}
     this.#hold = false
@@ -1014,22 +1082,55 @@ export class Junction {
     this.#hooks.onLevel?.(LEVEL2)
   }
 
-  /** The ambulance leaves the street: on time or late. */
+  /** Level 3 starts: the highway. Score and combo carry on. */
+  #startLevel3(): void {
+    this.#switchAt = -1
+    this.#level = LEVEL3
+    this.#goal = LEVEL3.goal
+    this.#lvBase = this.#stats.ok
+    this.#street.V = []
+    this.#hw.reset(this.#seed, this.clk)
+    // The briefing screen shows first. Traffic waits for beginLevel3().
+    this.#brief = true
+    this.#bgDirty = true
+    this.#hooks.onLevel?.(LEVEL3)
+  }
+
+  /** The ambulance (or fire engine) leaves the road: on time or late. */
   #ambDone(onTime: boolean): void {
+    const fire = this.#level.num === 3 && this.#emKind === 'fire'
     if (onTime) {
       this.score += 200
       this.#stats.ambOk++
-      this.#hooks.onToast?.('Patient on time +200', 'ok')
+      this.#hooks.onCheer?.()
+      this.#hooks.onToast?.(
+        fire ? 'Fire engine on time +200' : 'Patient on time +200',
+        'ok',
+      )
       this.#sfxGood()
     } else {
       this.score -= 100
       this.combo = 0
-      this.#hooks.onToast?.('Ambulance delayed −100', 'bad')
+      this.#hooks.onToast?.(
+        fire ? 'Fire engine delayed −100' : 'Ambulance delayed −100',
+        'bad',
+      )
       this.#sfxBad()
     }
   }
 
   pressCorridor(): void {
+    if (this.#level.num === 3) {
+      if (this.state !== 'play' || !this.#hw.clearRoad()) return
+      this.#tone(880, 0.1, 'square', 0.05)
+      this.#hooks.onToast?.(
+        this.emergency === 'fire'
+          ? 'Road cleared for the fire engine'
+          : 'Road cleared for the ambulance',
+        'ok',
+      )
+      return
+    }
     if (this.#level.num === 2) {
       if (this.state !== 'play' || !this.#street.clearRoad()) return
       this.#tone(880, 0.1, 'square', 0.05)
@@ -1070,6 +1171,7 @@ export class Junction {
     this.#CX = this.#W * 0.55
     this.#CYc = this.#H * 0.6
     this.#fv?.resize(this.#W, this.#H)
+    this.#hv?.resize(this.#W, this.#H)
     this.#bgDirty = true
   }
 
@@ -1445,16 +1547,18 @@ export class Junction {
     const x = ev.clientX - r.left
     const y = ev.clientY - r.top
     // Vehicles get a larger touch area than walkers.
-    const cands: [Veh | Ped | V2, number][] =
-      this.#level.num === 2
-        ? this.#street.V.map(v => [v, 24] as [V2, number])
-        : [
-            ...this.#V.map(v => [v, 24] as [Veh, number]),
-            ...this.#peds
-              .filter(p => !p.cross)
-              .map(p => [p, 16] as [Ped, number]),
-          ]
-    let best: Veh | Ped | V2 | null = null
+    const cands: [Veh | Ped | V2 | V3, number][] =
+      this.#level.num === 3
+        ? this.#hw.V.map(v => [v, 24] as [V3, number])
+        : this.#level.num === 2
+          ? this.#street.V.map(v => [v, 24] as [V2, number])
+          : [
+              ...this.#V.map(v => [v, 24] as [Veh, number]),
+              ...this.#peds
+                .filter(p => !p.cross)
+                .map(p => [p, 16] as [Ped, number]),
+            ]
+    let best: Veh | Ped | V2 | V3 | null = null
     let bd = 1e9
     for (const [o, min] of cands) {
       if (!o.bb || o.fined) continue
@@ -1474,9 +1578,9 @@ export class Junction {
     if (best) this.#fine(best, x, y)
   }
 
-  #fine(o: Veh | Ped | V2, x: number, y: number): void {
+  #fine(o: Veh | Ped | V2 | V3, x: number, y: number): void {
     const s = this.#stats
-    if ('kind' in o && o.kind === 'amb') {
+    if ('kind' in o && (o.kind === 'amb' || o.kind === 'fire')) {
       this.score -= 150
       this.combo = 0
       s.wrong++
@@ -1485,7 +1589,10 @@ export class Junction {
         x,
         y: y - 20,
         txt: '−150',
-        sub: 'Never fine an ambulance',
+        sub:
+          o.kind === 'fire'
+            ? 'Never fine a fire engine'
+            : 'Never fine an ambulance',
         c: '#ff6b6b',
         t: 0,
         big: true,
@@ -1500,10 +1607,17 @@ export class Junction {
       o.fined = true
       this.score += pts
       this.combo++
+      // Every 3 correct fines in a row: a cheer.
+      if (this.combo % 3 === 0) this.#hooks.onCheer?.()
       s.ok++
       s.bestCombo = Math.max(s.bestCombo, this.combo)
       // Level 2 stamps show the plate and the rule.
-      const txt = 'plate' in o ? this.#street.stamp(o) : 'FINED'
+      const txt =
+        'kmh' in o
+          ? this.#hw.stamp(o)
+          : 'plate' in o
+            ? this.#street.stamp(o)
+            : 'FINED'
       this.#stamps.push({o, t: 0, txt, c: '#ff6a1a'})
       this.#floats.push({
         x,
@@ -1522,10 +1636,14 @@ export class Junction {
       this.#hitstop = 0.16
       this.#sfxGood()
       if (this.progress >= this.#goal && this.#endAt < 0) {
-        if (this.#level.num === 1) {
+        if (this.#level.num < 3) {
           if (this.#switchAt < 0) {
+            const n = this.#level.num
             this.#switchAt = this.clk + 1.2
-            this.#hooks.onToast?.('Level 1 complete! Level 2 next', 'ok')
+            this.#hooks.onToast?.(
+              `Level ${n} complete! Level ${n + 1} next`,
+              'ok',
+            )
           }
         } else {
           this.#secs = this.clk
@@ -1597,10 +1715,22 @@ export class Junction {
   }
 
   #siren(dt: number): void {
+    // Level 3 fire engine: a brass bell, two quick high rings.
+    if (this.#level.num === 3 && this.state === 'play' && this.#hw.bell) {
+      this.#bellT -= dt
+      if (this.#bellT <= 0) {
+        this.#tone(2093, 0.22, 'triangle', 0.05)
+        setTimeout(() => this.#tone(2093, 0.22, 'triangle', 0.05), 120)
+        this.#tone(4186, 0.08, 'sine', 0.012)
+        this.#bellT = 0.6
+      }
+    }
     const on =
-      this.#level.num === 2
-        ? this.#street.siren
-        : this.#V.some(v => v.kind === 'amb')
+      this.#level.num === 3
+        ? this.#hw.siren
+        : this.#level.num === 2
+          ? this.#street.siren
+          : this.#V.some(v => v.kind === 'amb')
     if (this.state !== 'play' || !on) return
     this.#sirenT -= dt
     if (this.#sirenT <= 0) {
@@ -1629,9 +1759,15 @@ export class Junction {
       this.state === 'play' &&
       this.#switchAt >= 0 &&
       this.clk >= this.#switchAt
-    )
-      this.#startLevel2()
-    if (this.#level.num === 2) {
+    ) {
+      if (this.#level.num === 1) this.#startLevel2()
+      else this.#startLevel3()
+    }
+    if (this.#level.num === 3) {
+      this.#hw.update(dt, this.clk, this.state === 'play')
+      this.#siren(dt)
+      this.#renderL3(rdt)
+    } else if (this.#level.num === 2) {
       this.#street.update(dt, this.clk, this.state === 'play')
       this.#siren(dt)
       this.#renderL2(rdt)
@@ -3120,6 +3256,43 @@ export class Junction {
     g.setTransform(dpr, 0, 0, dpr, ox * dpr, oy * dpr)
     fv.g = g
     this.#street.draw(fv, this.clk)
+    this.#drawStamps(rdt)
+    this.#drawFloats(rdt)
+  }
+
+  /** Level 3: the cached highway, then the traffic and the roundels. */
+  #renderL3(rdt: number): void {
+    const dpr = this.#DPR
+    const hv = this.#hv ?? new HighwayView(this.#bgCtx, this.#W, this.#H)
+    this.#hv = hv
+    if (this.#bgDirty) {
+      const b = this.#bgCtx
+      b.setTransform(1, 0, 0, 1, 0, 0)
+      b.clearRect(0, 0, this.#bg.width, this.#bg.height)
+      b.setTransform(dpr, 0, 0, dpr, 0, 0)
+      hv.g = b
+      hv.resize(this.#W, this.#H)
+      hv.drawStatic()
+      this.#bgDirty = false
+    }
+    const g = this.#main
+    let ox = 0
+    let oy = 0
+    if (this.#shake > 0) {
+      if (!this.#reduced) {
+        ox = (Math.random() - 0.5) * this.#shake
+        oy = (Math.random() - 0.5) * this.#shake
+      }
+      this.#shake *= 0.86
+      if (this.#shake < 0.3) this.#shake = 0
+    }
+    g.setTransform(1, 0, 0, 1, 0, 0)
+    g.fillStyle = BACK
+    g.fillRect(0, 0, this.#canvas.width, this.#canvas.height)
+    g.drawImage(this.#bg, ox * dpr, oy * dpr)
+    g.setTransform(dpr, 0, 0, dpr, ox * dpr, oy * dpr)
+    hv.g = g
+    this.#hw.draw(hv, this.clk)
     this.#drawStamps(rdt)
     this.#drawFloats(rdt)
   }

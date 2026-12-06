@@ -98,6 +98,8 @@ src/client/engine.ts   game engine: Level 1 drawing and traffic, rules, scoring,
 src/client/avatar.ts   Snoovatars: load, cut out head and body, find the head
 src/client/level2.ts   Level 2 front view drawing (FrontView): city, cars, scooter
 src/client/level2game.ts  Level 2 traffic (Street2): checkpoint, rules, lanes
+src/client/level3.ts   Level 3 highway drawing (HighwayView extends FrontView): grass, truck, fire engine, speed roundel
+src/client/level3game.ts  Level 3 traffic (Highway3): speeds, limits, rules, ambulance and fire engine
 src/client/game.ts     game screen logic: HUD, menus, calls to the server
 src/client/splash.ts   feed card logic: attract mode, opens the game
 src/client/fetch.ts    fetch helpers
@@ -216,8 +218,8 @@ once (and goes into the cache for others). A failed lookup is not cached.
   After 10 Level 1 fines, Level 2 starts in the same shift (1.2 s later).
   First the Level 2 instruction page (`#l2S`) shows: the clock and the
   traffic wait until the player agrees. Score, combo and the clock carry
-  on. The shift ends
-  after 10 Level 2 fines. `ShiftResult.level` is the last level reached;
+  on. After 10 Level 2 fines, Level 3 starts the same way (`#l3S`). The
+  shift ends after 10 Level 3 fines. `ShiftResult.level` is the last level reached;
   the end card says "Level N complete".
 - **Instruction pages** (`#startS` for Level 1, `#l2S` for Level 2; class
   `rcard brief`): the end-card paper look. A swipe carousel (`.swipe`,
@@ -261,6 +263,13 @@ once (and goes into the cache for others). A failed lookup is not cached.
   barricades, no banners. Vehicles come toward the camera and slow down
   near the player (y < 150), so the drivers are easy to read. Drivers (car,
   left seat) and scooter riders are Snoovatars; without one, our own driver.
+- **Lanes (Level 2 and 3):** a new vehicle takes the lane with the fewest
+  vehicles (on a tie, the one with the most room; a little randomness), so
+  all 3 lanes get the same traffic (`#pickLane`). The ambulance and the
+  fire engine still take a random lane.
+- **Level 2 far vehicles** are drawn bigger, as in Level 3: 2× when they
+  come (y 1100), normal size at y 250 (`BOOST` in level2game.ts). The tap
+  box follows the bigger size.
 - **Level 2 randomness** (level2game.ts): vehicle gaps 1.4-2.8 s, with
   close pairs (0.7-1.1 s) and short pauses (2.8-3.8 s); speed 0.85-1.15 of
   the usual; green 4.5-7.5 s, red 4-6 s, random start phase; 11 car colours.
@@ -281,6 +290,59 @@ once (and goes into the cache for others). A failed lookup is not cached.
   the plate and the rule, e.g. "AHD-233 · Phone".
 - Level 2 draws the city once into a cached canvas; each frame draws only
   the traffic. Desktop (landscape) zooms a little closer than phones.
+- **Level 3 (`LEVEL3`, the highway):** the Level 2 front view and drawing
+  code (`HighwayView extends FrontView`), but no buildings: sky with low
+  hills, grass with trees on both sides, 3 lanes of 40 (Level 2: 34) with
+  hard shoulders, rumble strips, guard rails, tall lamps and a board with
+  the 3 limits. **No traffic light** (a highway has none): the light tile
+  hides and the top bar shows the `#spd` tile (dark, gold frame, 3 small
+  speed signs: 80 CAR, 60 BIKE, 40 TRUCK).
+  - Vehicles: cars 50 %, scooters 30 %, trucks 20 % (the Level 1 orange
+    truck, front view; driver in a high cab). Drivers are Snoovatars.
+  - **Speed roundel on every vehicle** (Sandeepan's picture): white face,
+    red ring, the speed and "km/h", over the roof (above the phone
+    bubble). Over the limit: red face, white number, pulsing ring. It
+    fades in as the vehicle comes, has a minimum size, and is part of the
+    tap box. The speed (`kmh`) does not change; road speed = kmh × 1.6
+    (`PACE`), also for the ambulance and the fire engine.
+  - Limits (`LIMITS` in level3.ts): car 80, bike 60, truck 40 km/h.
+    Speeders: 7-30 over. Others: 3-27 % under.
+  - Rules: speeding (counts once the roundel shows), phone, no seatbelt,
+    no helmet (count when near, as in Level 2), blocking the ambulance or
+    the fire engine. Rates: cars 15 % phone, 15 % belt, 20 % speed;
+    scooters 25 % helmet, 20 % speed; trucks 30 % speed, 10 % phone.
+  - Emergency: an ambulance (siren) or a fire engine (red, ladder, light
+    bar, brass bell; bell sound), first after 10-20 s, then every 20-32 s.
+    Their roundel is white too (never red). Button "Clear for ambulance" /
+    "Clear for fire engine". Fine one: −150.
+  - A faster vehicle passes a slower one once (lane change, far away).
+  - Far vehicles are drawn bigger so they are not tiny when they come:
+    2× at the start (y 1100), back to normal size at y 250 (`BOOST` in
+    level3game.ts). The tap box and the roundel follow the bigger size.
+  - Stamp: "KRT-512 · 97 km/h" for speeding, else plate and rule.
+  - Instruction page `#l3S`: limits (3 big signs), speeding car, truck and
+    bike, Level 2 rules stay, fire engine and ambulance, score. Pictures:
+    `drawExample3` in level3.ts. After Agree, a toast shows the limits.
+- The server accepts up to 12 emergency vehicles per shift
+  (`validScore`, `ambTotal`).
+- **Cheers (all 3 levels):** every 3 correct fines in a row (combo 3, 6,
+  9 …) and every emergency vehicle on time, one random phrase pops up in
+  the middle of the screen: BRAVO!, LessGo!!, Well Done!, Nailed It!,
+  GOATed! (never the same twice in a row). Style from Sandeepan's image:
+  yellow #ffdb5c block letters (font Bungee, SIL Open Font License, file
+  `public/fonts/bungee.woff2` with `OFL.txt`; preloaded at page open,
+  `font-display: block`, so a cheer never shows in a backup font), hard
+  black shadow, turned
+  −4°, pop in, float up, fade: fully shown about 2 s (2.4 s with the
+  fade). `#cheer` in game.html, `cheer()` in game.ts, engine hook
+  `onCheer`. Reduced motion: fade only.
+  The phrase is also said aloud with the device's own voice (Web Speech
+  API, `say()` in game.ts): "Bravo!", "Let's go!", "Well done!", "Nailed
+  it!", "Goated!". Silent when the sound is muted or the device has no
+  voice. No audio files. The start button unlocks the voice
+  (`primeVoice`); voices on the device are picked before online voices.
+  When the voice fails, the browser console shows "[cheer voice]" and
+  the reason (for example "synthesis-failed. Voices: 0").
 - Scoring: correct fine +100 × combo (up to ×3), wrong fine −50, missed −25.
   Tapping a rule-breaker before the rule is broken is a wrong fine ("Not
   yet"). Best possible L1 score: 2100.
@@ -293,6 +355,24 @@ once (and goes into the cache for others). A failed lookup is not cached.
 - 75-second shift. Tap a vehicle after it breaks a rule to fine it.
 - Violations: red light jump, speeding (motion lines), no helmet, blocking
   the zebra, plus the rule of the day.
+- **Cheers (all 3 levels):** every 3 correct fines in a row (combo 3, 6,
+  9 …) and every emergency vehicle on time, one random phrase pops up in
+  the middle of the screen: BRAVO!, LessGo!!, Well Done!, Nailed It!,
+  GOATed! (never the same twice in a row). Style from Sandeepan's image:
+  yellow #ffdb5c block letters (font Bungee, SIL Open Font License, file
+  `public/fonts/bungee.woff2` with `OFL.txt`; preloaded at page open,
+  `font-display: block`, so a cheer never shows in a backup font), hard
+  black shadow, turned
+  −4°, pop in, float up, fade: fully shown about 2 s (2.4 s with the
+  fade). `#cheer` in game.html, `cheer()` in game.ts, engine hook
+  `onCheer`. Reduced motion: fade only.
+  The phrase is also said aloud with the device's own voice (Web Speech
+  API, `say()` in game.ts): "Bravo!", "Let's go!", "Well done!", "Nailed
+  it!", "Goated!". Silent when the sound is muted or the device has no
+  voice. No audio files. The start button unlocks the voice
+  (`primeVoice`); voices on the device are picked before online voices.
+  When the voice fails, the browser console shows "[cheer voice]" and
+  the reason (for example "synthesis-failed. Voices: 0").
 - Scoring: correct fine +100 × combo (up to ×3), wrong fine −50, missed −25.
 - Ambulance: may cross on red. Fining it is −150. The **Green corridor**
   button holds the light green for it. On time +200, late −100.

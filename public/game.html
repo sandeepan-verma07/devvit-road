@@ -7,6 +7,13 @@
       content="width=device-width, maximum-scale=1, minimum-scale=1, user-scalable=no"
     >
     <title>devvit-road</title>
+    <link
+      rel="preload"
+      href="fonts/bungee.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    >
     <link rel="modulepreload" href="game.js">
     <style>
     * {
@@ -73,6 +80,59 @@
     }
     .hud.dim {
       opacity: 0;
+    }
+    /* Cheer font: Bungee (SIL Open Font License, fonts/OFL.txt). */
+    @font-face {
+      font-family: 'Bungee';
+      src: url('fonts/bungee.woff2') format('woff2');
+      /* Never show the cheer in another font: wait for Bungee. */
+      font-display: block;
+    }
+    /* Cheer: yellow block letters with a hard black shadow. */
+    .cheer {
+      position: absolute;
+      left: 50%;
+      top: 36%;
+      font-family: 'Bungee', 'Arial Black', Impact, sans-serif;
+      font-size: clamp(34px, 11vw, 64px);
+      line-height: 1;
+      color: #ffdb5c;
+      text-shadow: 0.07em 0.07em 0 #111;
+      letter-spacing: 0.02em;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+      transform: translate(-50%, -50%) rotate(-4deg);
+    }
+    .cheer.show {
+      animation: cheer 2.4s cubic-bezier(0.2, 0.9, 0.3, 1.2) forwards;
+    }
+    @keyframes cheer {
+      0% {
+        opacity: 0;
+        transform: translate(-50%, -50%) rotate(-4deg) scale(0.4);
+      }
+      15% {
+        opacity: 1;
+        transform: translate(-50%, -50%) rotate(-4deg) scale(1.12);
+      }
+      30% {
+        transform: translate(-50%, -50%) rotate(-4deg) scale(1);
+      }
+      80% {
+        opacity: 1;
+        transform: translate(-50%, -58%) rotate(-4deg) scale(1);
+      }
+      100% {
+        opacity: 0;
+        transform: translate(-50%, -72%) rotate(-4deg) scale(1);
+      }
+    }
+    @keyframes cheerfade {
+      15%,
+      80% {
+        opacity: 1;
+      }
     }
     /* Top bar: flat paper tiles, square edges, no borders, no shadows. */
     .row {
@@ -152,6 +212,43 @@
       50% {
         box-shadow: 0 0 18px 3px rgba(255, 77, 77, 0.55);
       }
+    }
+    /* Level 3 speed limits in the top bar: 3 small speed signs. */
+    .spd {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding: 0 8px;
+      background: #241f14;
+      border: 2px solid #d9a52b;
+    }
+    .spd[hidden] {
+      display: none;
+    }
+    .spd span {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      line-height: 1;
+    }
+    .spd b {
+      display: grid;
+      place-items: center;
+      width: 27px;
+      height: 27px;
+      border: 3.5px solid #e63946;
+      border-radius: 50%;
+      background: #fff;
+      color: #141820;
+      font-size: 11.5px;
+      font-weight: 900;
+    }
+    .spd small {
+      margin-top: 2px;
+      font-size: 8.5px;
+      font-weight: 800;
+      color: #fbf7ef;
+      letter-spacing: 0.2px;
     }
     .mute {
       pointer-events: auto;
@@ -667,6 +764,23 @@
       place-content: center;
       text-align: center;
     }
+    /* Level 3 limits slide: one big speed sign per vehicle kind. */
+    .tiles.lims {
+      grid-template-columns: 1fr 1fr 1fr;
+    }
+    .lims .sg {
+      display: grid;
+      place-items: center;
+      width: 66px;
+      height: 66px;
+      margin: 0 auto 6px;
+      border: 8px solid #e63946;
+      border-radius: 50%;
+      background: #fff;
+      color: #141820;
+      font-size: 24px;
+      font-weight: 900;
+    }
     .tile .v {
       font-size: 22px;
       line-height: 1.1;
@@ -735,6 +849,9 @@
       box-shadow: 0 2px 0 rgba(0, 0, 0, 0.25);
     }
     @media (prefers-reduced-motion: reduce) {
+      .cheer.show {
+        animation: cheerfade 2.4s forwards;
+      }
       .corr.show,
       .flash.on,
       .tl[data-st='r'],
@@ -764,6 +881,17 @@
           <div class="hb cb" id="combo">×1</div>
           <div class="tl" id="tl" data-st="g" hidden>
             <i class="r"></i><i class="a"></i><i class="g"></i>
+          </div>
+          <div
+            class="spd"
+            id="spd"
+            hidden
+            role="img"
+            aria-label="Speed limits: car 80, bike 60, truck 40 km/h"
+          >
+            <span><b>80</b><small>CAR</small></span>
+            <span><b>60</b><small>BIKE</small></span>
+            <span><b>40</b><small>TRUCK</small></span>
           </div>
           <button
             class="hb mute"
@@ -797,6 +925,7 @@
         </div>
       </div>
       <div class="toast" id="toast"></div>
+      <div class="cheer" id="cheer" aria-live="polite"></div>
       <button class="corr" id="corr" type="button">
         <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
           <rect x="2" y="2" width="20" height="20" rx="5" fill="#fff" />
@@ -1019,6 +1148,138 @@
             <div class="dots" role="tablist" aria-label="Instructions"></div>
           </div>
           <button class="go" id="l2go" type="button">Next</button>
+          <p class="note">Your score and combo carry on.</p>
+        </div>
+      </section>
+
+      <section class="screen hide" id="l3S">
+        <div class="card rcard brief">
+          <p class="meta">Level 2 complete. Next:</p>
+          <h2>Level 3 · The highway</h2>
+          <p class="lead">
+            Every vehicle shows its speed. Tap one to fine it. Fine 10 to clear
+            Level 3.
+          </p>
+          <div class="car" id="l3Car">
+            <div class="swipe">
+              <figure class="slide">
+                <div class="tiles lims">
+                  <div class="tile">
+                    <b class="sg">80</b><span>Car</span>
+                  </div>
+                  <div class="tile">
+                    <b class="sg">60</b><span>Bike</span>
+                  </div>
+                  <div class="tile">
+                    <b class="sg">40</b><span>Truck</span>
+                  </div>
+                </div>
+                <figcaption>
+                  <b>Speed limits</b>Each kind of vehicle has its own limit, in
+                  km/h. The limits are also in the top bar.
+                </figcaption>
+              </figure>
+              <figure class="slide">
+                <div class="pics">
+                  <div class="pic bad">
+                    <canvas
+                      data-l3="speed"
+                      aria-label="A car at 97 km/h, over the limit"
+                    ></canvas><span class="bdg">Fine</span>
+                  </div>
+                  <div class="pic ok">
+                    <canvas
+                      data-l3="slow"
+                      aria-label="A car at 72 km/h, under the limit"
+                    ></canvas><span class="bdg">OK</span>
+                  </div>
+                </div>
+                <figcaption>
+                  <b>Speeding</b>Over the limit, the speed sign turns red: fine.
+                </figcaption>
+              </figure>
+              <figure class="slide">
+                <div class="pics">
+                  <div class="pic bad">
+                    <canvas
+                      data-l3="truck"
+                      aria-label="A truck at 47 km/h, over its limit of 40"
+                    ></canvas><span class="bdg">Fine</span>
+                  </div>
+                  <div class="pic ok">
+                    <canvas
+                      data-l3="bike"
+                      aria-label="A scooter at 54 km/h, under its limit of 60"
+                    ></canvas><span class="bdg">OK</span>
+                  </div>
+                </div>
+                <figcaption>
+                  <b>Trucks and bikes</b>A truck at 47: fine (limit 40). A bike
+                  at 54: OK (limit 60).
+                </figcaption>
+              </figure>
+              <figure class="slide">
+                <div class="pics">
+                  <div class="pic bad">
+                    <canvas
+                      data-l3="phone"
+                      aria-label="Driver on the phone"
+                    ></canvas><span class="bdg">Fine</span>
+                  </div>
+                  <div class="pic bad">
+                    <canvas
+                      data-l3="nohelmet"
+                      aria-label="Scooter rider without a helmet"
+                    ></canvas><span class="bdg">Fine</span>
+                  </div>
+                </div>
+                <figcaption>
+                  <b>Level 2 rules stay</b>Phone, no seatbelt and no helmet:
+                  fine. No traffic light on the highway.
+                </figcaption>
+              </figure>
+              <figure class="slide">
+                <div class="pics one">
+                  <div class="pic ok">
+                    <canvas
+                      data-l3="fire"
+                      aria-label="The fire engine in a clear middle lane"
+                    ></canvas><span class="bdg">OK</span>
+                    <span class="btnchip" aria-hidden="true"
+                      >Clear for fire engine</span
+                    >
+                  </div>
+                </div>
+                <figcaption>
+                  <b>Fire engine and ambulance</b>Listen for the bell or the
+                  siren. Tap Clear. A car that stays in its lane: fine. Never
+                  fine them.
+                </figcaption>
+              </figure>
+              <figure class="slide">
+                <div class="tiles">
+                  <div class="tile">
+                    <b class="v">+100</b><span>Correct fine</span>
+                  </div>
+                  <div class="tile">
+                    <b class="v">+200</b><span>Help on time</span>
+                  </div>
+                  <div class="tile neg">
+                    <b class="v">−50</b><span>Wrong fine</span>
+                  </div>
+                  <div class="tile neg">
+                    <b class="v">−25</b><span>Missed</span>
+                  </div>
+                </div>
+                <figcaption>
+                  <b>Score</b>Late −100. Fine an ambulance or a fire engine
+                  −150.
+                </figcaption>
+              </figure>
+            </div>
+            <div class="dots" role="tablist" aria-label="Instructions"></div>
+          </div>
+          <button class="go" id="l3go" type="button">Next</button>
           <p class="note">Your score and combo carry on.</p>
         </div>
       </section>

@@ -5,10 +5,12 @@ import {
   type L1Example,
   LEVEL1,
   LEVEL2,
+  LEVEL3,
   type ShiftResult,
 } from './engine.ts'
 import {fetchInit, fetchScore} from './fetch.ts'
 import type {L2Example} from './level2.ts'
+import {type L3Example, LIMITS} from './level3.ts'
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => {
   const el = document.getElementById(id)
@@ -40,16 +42,133 @@ const engine = new Junction($<HTMLCanvasElement>('cv'), $('game'), {
     clearTimeout(avTimer)
     avTimer = window.setTimeout(() => {
       if (!$('startS').classList.contains('hide')) brief1.paint()
+      if (!$('l3S').classList.contains('hide')) brief3.paint()
     }, 150)
   },
+  onCheer: cheer,
   onLevel: lv => {
     $('rulechip').textContent = lv.rules
     // The briefing screen: the game waits until the player starts.
     $('hud').classList.add('dim')
-    $('l2S').classList.remove('hide')
-    brief2.open()
+    if (lv.num === 3) {
+      $('l3S').classList.remove('hide')
+      brief3.open()
+    } else {
+      $('l2S').classList.remove('hide')
+      brief2.open()
+    }
   },
 })
+
+/**
+ * Cheers for a player who does well. One comes at random. Each has the
+ * words the voice says.
+ */
+const CHEERS: readonly [string, string][] = [
+  ['BRAVO!', 'Bravo!'],
+  ['LessGo!!', "Let's go!"],
+  ['Well Done!', 'Well done!'],
+  ['Nailed It!', 'Nailed it!'],
+  ['GOATed!', 'Goated!'],
+]
+let lastCheer = -1
+
+/** An English voice of the device, picked once the voices are loaded. */
+let cheerVoice: SpeechSynthesisVoice | null = null
+/** The utterance that plays now. Kept, so the browser does not drop it. */
+let cheerUtter: SpeechSynthesisUtterance | null = null
+let voicePrimed = false
+const hasSpeech = 'speechSynthesis' in window
+
+/**
+ * Picks an English voice. Voices on the device come first: the online
+ * voices (for example "Google US English") can fail without a sound.
+ */
+function pickVoice(): void {
+  if (!hasSpeech) return
+  const en = window.speechSynthesis
+    .getVoices()
+    .filter(v => v.lang.toLowerCase().startsWith('en'))
+  const local = en.filter(v => v.localService)
+  cheerVoice =
+    local.find(v => v.lang === 'en-US') ??
+    local[0] ??
+    en.find(v => v.lang === 'en-US') ??
+    en[0] ??
+    null
+}
+if (hasSpeech) {
+  pickVoice()
+  window.speechSynthesis.addEventListener('voiceschanged', pickVoice)
+}
+
+/**
+ * Unlocks the voice. Call it from a tap (the start button): some phones
+ * speak only after a first utterance that comes from a tap.
+ */
+function primeVoice(): void {
+  if (!hasSpeech || voicePrimed) return
+  voicePrimed = true
+  try {
+    const u = new SpeechSynthesisUtterance(' ')
+    u.volume = 0
+    window.speechSynthesis.speak(u)
+  } catch {
+    // Speech is optional.
+  }
+}
+
+/**
+ * Says the cheer with the device's own voice (Web Speech API). No sound
+ * when the game is muted or the device has no voice. When it fails, the
+ * reason goes to the browser console ("[cheer voice]").
+ */
+function say(text: string): void {
+  if (engine.muted) return
+  if (!hasSpeech) {
+    console.warn('[cheer voice] This browser has no speech (speechSynthesis).')
+    return
+  }
+  try {
+    const ss = window.speechSynthesis
+    // Cancel only when something plays: cancel() right before speak()
+    // can drop the new utterance in some browsers.
+    if (ss.speaking || ss.pending) ss.cancel()
+    ss.resume()
+    const u = new SpeechSynthesisUtterance(text)
+    u.lang = 'en-US'
+    u.rate = 1.1
+    u.pitch = 1.3
+    u.volume = 1
+    if (cheerVoice) u.voice = cheerVoice
+    u.onerror = e =>
+      console.warn(
+        `[cheer voice] ${e.error}. Voices: ${ss.getVoices().length}, voice: ${cheerVoice?.name ?? 'default'}`,
+      )
+    u.onend = () => {
+      if (cheerUtter === u) cheerUtter = null
+    }
+    cheerUtter = u
+    ss.speak(u)
+  } catch (e) {
+    console.warn('[cheer voice] failed:', e)
+  }
+}
+
+/** Shows a random cheer (never the same one twice in a row). */
+function cheer(): void {
+  let i = Math.floor(Math.random() * CHEERS.length)
+  if (i === lastCheer) i = (i + 1) % CHEERS.length
+  lastCheer = i
+  const [text, words] = CHEERS[i] ?? ['BRAVO!', 'Bravo!']
+  const el = $('cheer')
+  el.textContent = text
+  say(words)
+  // Restart the animation.
+  el.classList.remove('show')
+  void el.offsetWidth
+  el.classList.add('show')
+}
 
 function toast(text: string, kind?: 'ok' | 'bad'): void {
   const el = $('toast')
@@ -113,14 +232,16 @@ function newSeed(): number {
 
 function start(): void {
   engine.unlockAudio()
+  primeVoice()
   dailyRun = !played
-  // New random traffic on every run and every open (Level 1 and Level 2).
+  // New random traffic on every run and every open (all levels).
   engine.startShift(newSeed())
   $('startS').classList.add('hide')
   $('endS').classList.add('hide')
   $('hud').classList.remove('dim')
   $('rulechip').textContent = LEVEL1.rules
   $('l2S').classList.add('hide')
+  $('l3S').classList.add('hide')
   toast(
     dailyRun
       ? `Level ${LEVEL1.num}. Fine ${LEVEL1.goal} rule-breakers.`
@@ -131,6 +252,7 @@ function start(): void {
 async function onEnd(r: ShiftResult): Promise<void> {
   $('corr').classList.remove('show')
   $('l2S').classList.add('hide')
+  $('l3S').classList.add('hide')
   $('hud').classList.add('dim')
   const acc =
     r.ok + r.wrong + r.missed
@@ -142,11 +264,11 @@ async function onEnd(r: ShiftResult): Promise<void> {
   $('rNext').replaceChildren(
     Object.assign(document.createElement('b'), {
       textContent:
-        r.level >= 2
-          ? 'You finished Level 1 and Level 2.'
-          : 'Level 2 starts after 10 fines.',
+        r.level >= 3
+          ? 'You finished Level 1, 2 and 3.'
+          : `Level ${r.level + 1} starts after 10 fines.`,
     }),
-    r.level >= 2 ? ' More levels are coming soon.' : '',
+    r.level >= 3 ? ' More levels are coming soon.' : '',
   )
   $('rScore').textContent = fmt(r.score)
   renderStars(starsFor(acc))
@@ -443,6 +565,25 @@ const brief2 = makeBrief(
   },
 )
 
+const brief3 = makeBrief(
+  'l3S',
+  'l3go',
+  () => `Start Level ${LEVEL3.num}`,
+  cvs =>
+    engine.drawExamples3(
+      cvs.map(c => [c, (c.dataset.l3 ?? 'speed') as L3Example] as const),
+    ),
+  () => {
+    $('l3S').classList.add('hide')
+    $('hud').classList.remove('dim')
+    engine.beginLevel3()
+    // The limits once more, at the start of the level.
+    toast(
+      `Limits: car ${LIMITS.car} · bike ${LIMITS.bike} · truck ${LIMITS.truck}`,
+    )
+  },
+)
+
 function hud(): void {
   if (engine.state === 'play') {
     $('score').textContent = fmt(engine.score)
@@ -451,17 +592,24 @@ function hud(): void {
       `Level ${engine.level.num} · ${done}/${engine.goal} fines`
     const tl = $('tl')
     tl.hidden = engine.level.num !== 2
+    $('spd').hidden = engine.level.num !== 3
     tl.dataset.st = engine.light
     $('pbar').style.width = `${((done / engine.goal) * 100).toFixed(1)}%`
     $('combo').textContent = `×${Math.round(engine.mult * 100) / 100}`
     $('corr').classList.toggle('show', engine.corridorNeeded)
     $('corrT').textContent =
-      engine.level.num === 2 ? 'Clear for ambulance' : 'Green corridor'
+      engine.level.num === 1
+        ? 'Green corridor'
+        : engine.level.num === 3 && engine.emergency === 'fire'
+          ? 'Clear for fire engine'
+          : 'Clear for ambulance'
   }
   requestAnimationFrame(hud)
 }
 
 async function load(): Promise<void> {
+  // Load the cheer font now, so the first cheer is in Bungee too.
+  void document.fonts.load('40px Bungee').catch(() => undefined)
   renderStart()
   brief1.open()
   init = await fetchInit()
@@ -500,6 +648,7 @@ $('copy').addEventListener('click', async () => {
 addEventListener('resize', () => {
   fitCard('startS')
   fitCard('l2S')
+  fitCard('l3S')
   fitEnd()
 })
 document.addEventListener('visibilitychange', () =>

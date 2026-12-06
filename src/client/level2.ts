@@ -30,7 +30,7 @@ const WALK = 34
 const LAWN = 52
 /** Buildings start this far from the road edge. */
 const SETBACK = WALK + LAWN + 3
-const CAM: V3 = [20, 0, 50]
+export const CAM: V3 = [20, 0, 50]
 
 const TOWER_COLS = [
   '#45378d',

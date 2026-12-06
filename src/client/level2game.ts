@@ -20,6 +20,7 @@ import type {Avatar} from './avatar.ts'
 import {type BB, type FrontView, L2_LANES, L2_STOP} from './level2.ts'
 
 type Lane = 0 | 1 | 2
+type Pt = readonly [number, number]
 type Light = 'g' | 'a' | 'r'
 export type V2Kind = 'car' | 'bike' | 'amb'
 export type V2Vio = 'phone' | 'belt' | 'helmet' | 'red' | 'block'
@@ -80,6 +81,12 @@ const EXIT = 26
 const SLOW = 150
 /** Phone, belt and helmet count when the vehicle is this near. */
 const SEE = 520
+/**
+ * Far vehicles are drawn bigger, so they do not look tiny when they come
+ * (as in Level 3): 1 + BOOST at Y0, normal size at BOOST_END.
+ */
+const BOOST = 1
+const BOOST_END = 250
 const CAR_COLS = [
   '#2f6fe0',
   '#e84a2e',
@@ -153,6 +160,33 @@ export class Street2 {
     return `${l()}${l()}${l()}-${100 + Math.floor(R() * 900)}`
   }
 
+  /**
+   * The lane for a new vehicle, so all 3 lanes get the same traffic: the
+   * lane with the fewest vehicles; on a tie, the lane with the most room
+   * at the start. Null: no lane has room now.
+   */
+  #pickLane(len: number): Lane | null {
+    let best: Lane | null = null
+    let key = Infinity
+    for (const l of [0, 1, 2] as const) {
+      if (!this.#laneFree(l, len)) continue
+      let n = 0
+      let back = 0
+      for (const v of this.V)
+        if (v.lane === l && !(v.kind === 'amb')) {
+          n++
+          back = Math.max(back, v.y + v.len)
+        }
+      // A little randomness, so equal lanes do not fill in a fixed order.
+      const k = n * 10000 + back + this.#R() * 60
+      if (k < key) {
+        key = k
+        best = l
+      }
+    }
+    return best
+  }
+
   #laneFree(l: Lane, len: number): boolean {
     return !this.V.some(v => v.lane === l && v.y + v.len > Y0 - len - 16)
   }
@@ -171,14 +205,14 @@ export class Street2 {
   /** One new vehicle: a car or a scooter. Some break a rule. */
   #spawn(clk: number): void {
     const R = this.#R
-    const lane = pick([0, 1, 2] as const, R())
     const bike = R() < 0.4
     const rr = R()
     const rs = R()
     const col = pick(CAR_COLS, R())
     const plate = this.#plate()
     const len = bike ? 36 : 46
-    if (!this.#laneFree(lane, len)) return
+    const lane = this.#pickLane(len)
+    if (lane === null) return
     let vio: V2Vio | null = null
     if (bike) {
       if (rr < 0.3) vio = 'helmet'
@@ -382,11 +416,27 @@ export class Street2 {
           ? '#ffc53d'
           : '#ff4d4d',
     )
+    const g = fv.g
+    /** Scale of a vehicle: 1 near the player, up to 1 + BOOST far away. */
+    const boost = (v: V2): number =>
+      1 + BOOST * Math.max(0, Math.min(1, (v.y - BOOST_END) / (Y0 - BOOST_END)))
+    /** Draws f scaled by s about the vehicle's front on the road. */
+    const scaled = (v: V2, s: number, f: () => void): Pt => {
+      const a = fv.P(v.x, v.y, 0)
+      g.save()
+      g.translate(a[0], a[1])
+      g.scale(s, s)
+      g.translate(-a[0], -a[1])
+      f()
+      g.restore()
+      return a
+    }
     for (const v of this.V) {
       const w = v.kind === 'bike' ? 5 : v.kind === 'amb' ? 16 : 17
-      fv.softShadow(v.x - w, v.y - 2, v.x + w, v.y + v.len + 2)
+      scaled(v, boost(v), () =>
+        fv.softShadow(v.x - w, v.y - 2, v.x + w, v.y + v.len + 2),
+      )
     }
-    const g = fv.g
     const list = [...this.V].sort((a, b) => b.y - a.y)
     for (const v of list) {
       // Snoovatars can load after the vehicle comes: try again until one is.
@@ -395,32 +445,44 @@ export class Street2 {
       g.globalAlpha = Math.max(0, Math.min(1, (v.y - EXIT) / 24))
       fv.acc = [1e9, 1e9, -1e9, -1e9]
       const lane = v.lane
-      if (v.kind === 'car')
-        fv.car({
-          lane,
-          x: v.x,
-          y: v.y,
-          av: v.av ?? null,
-          col: v.col,
-          plate: v.plate,
-          phone: v.vio === 'phone',
-          belt: v.vio !== 'belt',
-          shirt: '#f2c230',
-          hair: '#4a2c1a',
-          skin: '#e5a882',
-        })
-      else if (v.kind === 'bike')
-        fv.scooter({
-          lane,
-          x: v.x,
-          y: v.y,
-          av: v.av ?? null,
-          plate: v.plate,
-          helmet: v.vio !== 'helmet',
-        })
-      else fv.ambulance({lane, x: v.x, y: v.y})
+      const s = boost(v)
+      const at = scaled(v, s, () => {
+        if (v.kind === 'car')
+          fv.car({
+            lane,
+            x: v.x,
+            y: v.y,
+            av: v.av ?? null,
+            col: v.col,
+            plate: v.plate,
+            phone: v.vio === 'phone',
+            belt: v.vio !== 'belt',
+            shirt: '#f2c230',
+            hair: '#4a2c1a',
+            skin: '#e5a882',
+          })
+        else if (v.kind === 'bike')
+          fv.scooter({
+            lane,
+            x: v.x,
+            y: v.y,
+            av: v.av ?? null,
+            plate: v.plate,
+            helmet: v.vio !== 'helmet',
+          })
+        else fv.ambulance({lane, x: v.x, y: v.y})
+      })
+      // The tap box grows with the drawing.
       const a = fv.acc
-      v.bb = a[0] < a[2] ? [a[0], a[1], a[2], a[3]] : null
+      v.bb =
+        a[0] < a[2]
+          ? [
+              at[0] + (a[0] - at[0]) * s,
+              at[1] + (a[1] - at[1]) * s,
+              at[0] + (a[2] - at[0]) * s,
+              at[1] + (a[3] - at[1]) * s,
+            ]
+          : null
       fv.acc = null
       g.globalAlpha = 1
     }

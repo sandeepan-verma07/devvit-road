@@ -243,7 +243,10 @@ export function validScore(r: ScoreReq): boolean {
   if (![r.score, ...counts].every(Number.isInteger)) return false
   if (counts.some(n => n < 0)) return false
   if (r.ok > 200 || r.wrong > 500 || r.missed > 200) return false
-  if (r.ambTotal > 4 || r.ambOk > r.ambTotal || r.bestCombo > r.ok) return false
+  // Emergency vehicles: Level 2 ambulances, Level 3 ambulances and fire
+  // engines. A long shift can have about 10.
+  if (r.ambTotal > 12 || r.ambOk > r.ambTotal || r.bestCombo > r.ok)
+    return false
   const max = r.ok * 300 + r.ambOk * 200
   const min = -(r.wrong * 150 + r.missed * 25 + r.ambTotal * 100)
   return r.score <= max && r.score >= min
